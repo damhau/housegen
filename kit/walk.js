@@ -83,6 +83,11 @@ const PAINT = {
   sightGlass: sightMaterial(true),
 };
 
+/** The top-down renders' materials: the runtime compiles their programs before the walk starts (#148). */
+export function topViewMaterials() {
+  return Object.values(PAINT);
+}
+
 /** Glass: light passes (transmission), or a see-through material, or one named so. */
 export function isGlass(material) {
   return (Array.isArray(material) ? material : [material]).some((m) => m && ((m.transmission ?? 0) > 0.2

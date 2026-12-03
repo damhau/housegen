@@ -90,6 +90,9 @@ const MERGE = params.get("merge") !== "0"; // the walk draws the house's static 
 const MERGED_LAYER = 30; // where the meshes drawn as part of a merged one go: no camera draws it
 const AO_FROM_SCENE = params.get("ao_gbuffer") !== "1"; // the occlusion reads the scene pass's depth (#56); 1: its own pass
 const BOX = params.get("box") !== "0"; // glossy reflections projected on the room's box (#59)
+// the walk made ready while the camera rests outdoors (#148): slices of at most `budget` ms once nothing was drawn
+// for `rest` ms. ?prep=0: all of it behind the veil when the walk starts, as up to v47
+const PREP = { on: params.get("prep") !== "0", rest: 400, budget: 12 };
 const TILE = Number(params.get("merge_tile")) || 16; // metres: the shell and the outside are merged by tiles this size
 const SAMPLES = Math.max(1, Math.min(256, Number(params.get("samples")) || (HEADLESS ? 16 : 48)));
 // transmissive glass draws the whole scene behind it a second time, every frame one is in view (#147):
@@ -330,6 +333,20 @@ window.__house = {
   get precompile() { return state.precompile ?? null; },
   // debugging: the walk's merge of the house (#56): meshes merged, into how many, milliseconds
   get merge() { return state.merge ?? null; },
+  // the walk's preparation (#148): the first walk's timeline (each step from the click to the veil gone: ms, since
+  // the click, programs made so far), the background's progress (weighted units done of total, its tasks, the work
+  // in ms, the longest slice), the rooms' captured luminance
+  get walkPrep() {
+    const log = state.walkLog, prep = state.prep;
+    const gl = state.renderer?.getContext();
+    const r = (v) => Math.round(v * 10) / 10;
+    return { first: log ? { steps: log.steps, picture: log.picture ?? null, total: log.total ?? null } : null,
+      background: prep ? (({ done, total, tasks }) => ({ state: prep.failed ? "failed" : prep.finished ? "done" : "running", done: r(done), total: r(total), tasks,
+        work: Math.round(prep.work), slices: prep.slices, longest: Math.round(prep.longest), since: Math.round((prep.finished ?? performance.now()) - prep.started),
+        programs: prep.programs, compileMs: Math.round(prep.compileMs), longestCompile: Math.round(prep.longestCompile), slow: prep.slow, error: prep.failed, log: FRAME_LOG ? prep.log : undefined }))(prepProgress()) : null,
+      probes: state.probes ? Object.fromEntries([...state.probes].map(([k, p]) => [k, Math.round(p.luminance * 1e4) / 1e4])) : null,
+      parallelCompile: gl ? Boolean(gl.getExtension("KHR_parallel_shader_compile")) : null };
+  },
   // debugging and test fixtures: the house as the scene built it
   get houseGroup() { return state.houseGroup ?? null; },
   // debugging: the glossy materials whose reflections are projected on the room's box (#59), and the box now
@@ -674,9 +691,11 @@ export async function boot(buildScene) {
       if (d.off) { study?.hideHours(); e.source?.postMessage({ type: "house:sunHours", id: d.id, result: null, error: null }, "*"); }
       else if (!study) e.source?.postMessage({ type: "house:sunHours", id: d.id, result: null, error: "no aligned surroundings" }, "*");
       else {
+        state.studyBusy = true;
         study.hours({ date: d.date, span: d.span, onProgress: (p) => e.source?.postMessage({ type: "house:sunHours", id: d.id, progress: p }, "*") })
           .then((result) => e.source?.postMessage({ type: "house:sunHours", id: d.id, result, error: null }, "*"))
-          .catch((err) => e.source?.postMessage({ type: "house:sunHours", id: d.id, result: null, error: String(err?.message ?? err) }, "*"));
+          .catch((err) => e.source?.postMessage({ type: "house:sunHours", id: d.id, result: null, error: String(err?.message ?? err) }, "*"))
+          .finally(() => { state.studyBusy = false; });
       }
     }
     if (d.type === "house:outline") {
@@ -734,6 +753,7 @@ export async function boot(buildScene) {
   const counted = [];
   let slowRun = 0;
   renderer.setAnimationLoop((now) => {
+    if (state.preparing) return; // behind the veil, prepareWalk's steps; the frame comes after them
     const u0 = FRAME_LOG ? performance.now() : 0;
     const moved = state.walk ? state.walk.update() : controls.update();
     if (cameraMoved()) reportCamera();
@@ -743,11 +763,15 @@ export async function boot(buildScene) {
     if (moved || state.needsRender) state.rest?.reset();
     const converging = state.composer && state.accumulate && !state.accumulate.done;
     const resting = state.composer && state.rest && state.rest.count > 0 && !state.rest.done;
-    if (!moved && !state.needsRender && !converging && !resting && !sharpenDue()) return;
+    if (!moved && !state.needsRender && !converging && !resting && !sharpenDue()) {
+      prepTick();
+      return;
+    }
     state.needsRender = false;
     const t0 = performance.now();
     const made = (renderer.info.programs?.length ?? 0) + renderer.info.memory.textures;
     renderFrame();
+    state.lastDraw = performance.now();
     if (converging) {
       const a = state.accumulate;
       try { parent.postMessage({ type: "house:accumulate", count: a.count, total: a.samples }, "*"); } catch { /* noop */ }
@@ -1773,7 +1797,7 @@ function daylight() {
 
 /**
  * The stand-ins drawn or not: hidden, they are out of every shader (a light at intensity 0 still costs
- * its share). Both variants are compiled before they are needed (precompileHouse, precompileLamps).
+ * its share). Both variants are compiled before they are needed (prepareSteps, precompileLamps).
  */
 function showStandIns(on) {
   for (const L of lampPools()) for (const slot of L.slots) slot.light.visible = on;
@@ -1930,94 +1954,331 @@ function distanceToPolygon([x, z], poly) {
 
 /** The light of a room as an environment map: cube captures from its centre, the first lit directly, each next one by the previous (a bounce more). */
 function roomProbe(room) {
-  const { renderer, scene } = state;
   const t0 = performance.now();
+  const steps = probeSteps(room);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  // a one-off cost, not the frame rate: the slow-frame check leaves it out (a capture inside the
+  // first frames after opening a project must not switch the effects off for the whole visit)
+  state.probeMs = (state.probeMs ?? 0) + (performance.now() - t0);
+  return step.value;
+}
+
+/**
+ * roomProbe in steps (#148): each bounce, then the metering, is one step, and between two the scene is as it
+ * was (the walk is prepared while the camera rests outdoors, a slice at a time). `fine`: each face of a
+ * bounce or of the metering one step, and the metering's pixels read back without stalling the page (the
+ * background's steps). Each step draws the room as it is lit indoors (inCapture). The first bounce sees a
+ * black environment rather than none, and a fog that hazes nothing rather than none: the same pixels, drawn
+ * with the walk's own programs (one set to compile).
+ */
+function* probeSteps(room, { fine = false } = {}) {
+  const { renderer, scene } = state;
+  const kit = probeKit();
   const [cx, cz] = innerPoint(room.polygon);
   const target = new THREE.WebGLCubeRenderTarget(INDOOR.probeSize, { type: THREE.HalfFloatType });
-  const finite = finiteCube(target);
-  const cube = new THREE.CubeCamera(0.05, CAMERA_FAR, target);
-  cube.position.set(cx, room.y + 1.4, cz);
-  scene.add(cube);
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  if (renderer.shadowMap.needsUpdate) {
-    // a shadow map that is due is drawn now, with the whole scene (the neighbours shade the house),
-    // not by the first capture below, which hides the surroundings
-    const tiny = new THREE.WebGLRenderTarget(1, 1), prev = renderer.getRenderTarget();
-    renderer.setRenderTarget(tiny);
-    renderer.render(scene, state.camera);
-    renderer.setRenderTarget(prev);
-    tiny.dispose();
+  const cube = readyCube(new THREE.CubeCamera(0.05, CAMERA_FAR, target), cx, room.y + 1.4, cz);
+  let env = null, kept = false;
+  try {
+    syncShadows();
+    if (renderer.shadowMap.needsUpdate) {
+      // a shadow map that is due is drawn now, with the whole scene (the neighbours shade the house),
+      // not by the first capture below, which hides the surroundings
+      const tiny = new THREE.WebGLRenderTarget(1, 1), prev = renderer.getRenderTarget();
+      renderer.setRenderTarget(tiny);
+      renderer.render(scene, state.camera);
+      renderer.setRenderTarget(prev);
+      tiny.dispose();
+    }
+    for (let i = 0; i < INDOOR.bounces; i++) {
+      // the bounces carry the sun, the sky and the lamps; the fill is left out (bounced three times it
+      // would multiply itself) and comes back for the metering, as in the final frame
+      const filter = () => {
+        kit.finite.update(renderer, target);
+        const next = kit.pmrem.fromCubemap(kit.finite.target.texture).texture;
+        env?.dispose();
+        env = next;
+      };
+      if (fine) {
+        const lit = env ?? kit.black;
+        for (let face = 0; face < 6; face++) {
+          inCapture(room, cube.position, lit, false, () => drawFace(cube, face));
+          yield "bounce";
+        }
+        filter();
+      } else {
+        inCapture(room, cube.position, env ?? kit.black, false, () => {
+          cube.update(renderer, scene);
+          filter();
+        });
+      }
+      yield "bounce";
+    }
+    let metered = fine ? yield* meterSteps(room, cube.position, env) : inCapture(room, cube.position, env, true, () => meterRoom(cube.position));
+    if (metered.bad) {
+      // A lamp set into a surface overflows the half-float capture (Inf), and PMREM turns that into
+      // NaN: the room would draw black, and through the storey's mean every room of its floor (#114).
+      console.warn(`housekit: the light probe of ${room.name} is not finite; the room is lit without it`);
+      env.dispose();
+      env = null;
+      // what roomLightAt draws such a room with
+      metered = inCapture(room, cube.position, captureSky().env ?? null, true, () => meterRoom(cube.position));
+    }
+    // the room's box and where it was captured from: glossy surfaces project their reflections on it (#59)
+    const xs = room.polygon.map((q) => q[0]), zs = room.polygon.map((q) => q[1]);
+    const box = { min: new THREE.Vector3(Math.min(...xs), room.y, Math.min(...zs)),
+      max: new THREE.Vector3(Math.max(...xs), room.y + (room.height ?? 2.6), Math.max(...zs)), at: cube.position.clone() };
+    kept = true;
+    return { env, luminance: metered.luminance, balance: metered.balance, box: env ? box : null };
+  } finally {
+    target.dispose();
+    if (!kept) env?.dispose();
+  }
+}
+
+/**
+ * What every capture shares (#148): one PMREM generator and one copy target (a generator made and dropped per
+ * room compiled its programs again for each), and the black environment of a probe's size.
+ */
+function probeKit() {
+  if (state.probeKit) return state.probeKit;
+  const { renderer } = state;
+  const { pmrem, finite } = probeTools();
+  const dark = new THREE.WebGLCubeRenderTarget(INDOOR.probeSize, { type: THREE.HalfFloatType });
+  const colour = renderer.getClearColor(new THREE.Color()), alpha = renderer.getClearAlpha(), previous = renderer.getRenderTarget();
+  renderer.setClearColor(0x000000, 1);
+  dark.clear(renderer);
+  renderer.setClearColor(colour, alpha);
+  renderer.setRenderTarget(previous);
+  const black = pmrem.fromCubemap(dark.texture).texture;
+  dark.dispose();
+  return (state.probeKit = { pmrem, finite, black });
+}
+
+function probeTools() {
+  return (state.probeTools ??= { pmrem: new THREE.PMREMGenerator(state.renderer), finite: finiteCube(INDOOR.probeSize) });
+}
+
+/**
+ * The programs of the captures' own passes (PMREM's cube copy, blur and GGX filter, the finite copy, the
+ * doorways' blend, the sky) compiled ahead (#148), each one at its first draw otherwise, which the page would
+ * wait for. A step per program, the next one in the background once it is linked. three r181's
+ * PMREMGenerator makes its filters' materials with its targets (_allocateTargets).
+ */
+function* compileProbeSteps() {
+  const { renderer, scene, camera } = state;
+  const { pmrem, finite } = probeTools();
+  const p = state.prep, made = [];
+  const compile = (fn) => {
+    const before = renderer.info.programs.length, previous = renderer.getRenderTarget();
+    clipState(0);
+    renderer.setRenderTarget(prepDraw().target); // linear, not tone mapped: as into their targets
+    try {
+      fn();
+    } finally {
+      renderer.setRenderTarget(previous);
+    }
+    made.push(programsMade(before));
+    return p.rush ? "probe kit" : { wait: made.at(-1), step: "probe kit" };
+  };
+  yield compile(() => pmrem.compileCubemapShader());
+  const materials = [finite.material, blendMaterial()];
+  if (pmrem._setSize && pmrem._allocateTargets) {
+    pmrem._setSize(INDOOR.probeSize);
+    pmrem._allocateTargets().dispose();
+    materials.push(pmrem._blurMaterial, pmrem._ggxMaterial);
+  }
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry());
+  for (const m of materials.filter(Boolean)) {
+    mesh.material = m;
+    yield compile(() => renderer.compile(mesh, prepDraw().camera));
+  }
+  const sky = captureSky().env;
+  // the sky as a capture draws it: with the scene's lights and fog (they are in every program's key)
+  if (sky?.mapping === THREE.CubeUVReflectionMapping) yield compile(() => withIndoorVariant(() => renderer.compile(skyBox(sky), camera, scene)));
+  yield { wait: () => made.every((ready) => ready()), step: "probe kit" };
+}
+
+/**
+ * The clipping state the next renderer.compile makes its programs with: `n` planes (a draw sets it from the
+ * renderer's planes and the material's own; compile takes it as the last draw left it).
+ */
+function clipState(n) {
+  const { renderer } = state;
+  const d = prepDraw();
+  const saved = { target: renderer.getRenderTarget(), planes: renderer.clippingPlanes, shadows: renderer.shadowMap.needsUpdate };
+  renderer.shadowMap.needsUpdate = false;
+  renderer.clippingPlanes = Array.from({ length: n }, () => (d.plane ??= new THREE.Plane(new THREE.Vector3(0, -1, 0), 0)));
+  renderer.setRenderTarget(d.target);
+  try {
+    renderer.render((d.empty ??= new THREE.Scene()), d.camera);
+  } finally {
+    renderer.clippingPlanes = saved.planes;
+    renderer.setRenderTarget(saved.target);
+    renderer.shadowMap.needsUpdate = saved.shadows;
+  }
+}
+
+/** How many clipping planes an object's material is drawn with (its own: the builder's ground cut to the site). */
+function clipsOf(o) {
+  const m = Array.isArray(o.material) ? o.material[0] : o.material;
+  const own = state.renderer.localClippingEnabled && !m?.clipIntersection ? m?.clippingPlanes?.length ?? 0 : 0;
+  return own + state.renderer.clippingPlanes.length;
+}
+
+/** Whether the programs made since there were `before` are ready (asked once the browser has translated them). */
+function programsMade(before) {
+  const made = state.renderer.info.programs.slice(before), fence = gpuFence();
+  return () => fence() && made.every((q) => !q.program || q.isReady());
+}
+
+/**
+ * The box a capture draws its sky with (the outdoor environment as background), as three r181 makes it
+ * (WebGLBackground): its program is the one the captures use, compiled ahead.
+ */
+function skyBox(env) {
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.ShaderMaterial({
+    name: "BackgroundCubeMaterial", uniforms: THREE.UniformsUtils.clone(THREE.ShaderLib.backgroundCube.uniforms),
+    vertexShader: THREE.ShaderLib.backgroundCube.vertexShader, fragmentShader: THREE.ShaderLib.backgroundCube.fragmentShader,
+    side: THREE.BackSide, depthTest: false, depthWrite: false, fog: false, allowOverride: false }));
+  box.geometry.deleteAttribute("normal");
+  box.geometry.deleteAttribute("uv");
+  box.material.uniforms.envMap.value = env;
+  Object.defineProperty(box.material, "envMap", { get() { return this.uniforms.envMap.value; } });
+  return box;
+}
+
+/**
+ * The programs of the walk's top-down renders (its grid, at the click and on each storey) compiled ahead:
+ * walk.js's materials, with the one clipping plane they are drawn with (the clipping state is set by a
+ * render, not by compile), for plain meshes and for each kind of instanced one in the scene (logs, books).
+ */
+function compileWalkPrograms() {
+  const { renderer } = state;
+  const materials = state.walkModule.topViewMaterials?.() ?? [];
+  const before = renderer.info.programs.length;
+  const d = prepDraw(), previous = renderer.getRenderTarget();
+  const kinds = new Map([["", () => new THREE.Mesh(new THREE.BufferGeometry())]]);
+  state.scene.traverse((o) => {
+    if (!o.isInstancedMesh) return;
+    const colour = Boolean(o.instanceColor);
+    kinds.set(colour ? "ic" : "i", () => {
+      const mesh = new THREE.InstancedMesh(new THREE.BufferGeometry(), undefined, 1);
+      if (colour) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3);
+      return mesh;
+    });
+  });
+  clipState(1);
+  renderer.setRenderTarget(d.target);
+  try {
+    for (const make of kinds.values()) {
+      const mesh = make();
+      for (const m of materials) {
+        mesh.material = m;
+        renderer.compile(mesh, d.camera);
+      }
+    }
+  } finally {
+    renderer.setRenderTarget(previous);
+  }
+  return programsMade(before);
+}
+
+/** The plain material the merge's uploads draw with (drawOnly's override), compiled for each kind of merged mesh. */
+function compileOverride(objects) {
+  const { renderer, scene } = state;
+  const d = prepDraw(), before = renderer.info.programs.length, previous = renderer.getRenderTarget();
+  const kinds = new Map();
+  for (const o of objects) kinds.set(repKind(o), new THREE.Mesh(o.geometry, d.material));
+  const holder = { objects: [...kinds.values()], traverse(fn) { for (const o of this.objects) fn(o); }, traverseVisible() {} };
+  d.camera.layers.set(PREP_LAYER); // as drawOnly's override draws: without the scene's lights
+  clipState(0);
+  renderer.setRenderTarget(d.target);
+  try {
+    renderer.compile(holder, d.camera, scene);
+  } finally {
+    renderer.setRenderTarget(previous);
+  }
+  return programsMade(before);
+}
+
+/**
+ * The scene as a room's capture sees it while `fn` runs, then as it was: the room's own light (the fill,
+ * here only when `metering`; its lamps at INDOOR.lamps, the stand-ins on the lamps that light it most seen
+ * from `at`), lit by `env`. The photographed sky's dome, the real surroundings, the clear colour and the fog
+ * are drawn in colours pre-compensated for the tone mapping (right on screen, many times too bright as
+ * light): in the capture the windows see the sky light that lights the façades instead, the outdoor
+ * environment map, and nothing hazes. The rooms the capture cannot see (all but this one and those its doors
+ * open onto) are hidden: they cost nothing.
+ */
+function inCapture(room, at, env, metering, fn) {
+  const { scene, hemi } = state;
+  const sky = captureSky();
+  const hide = [state.presentation?.dome, state.context?.group, ...hiddenAround(room)].filter((o) => o?.visible);
+  const shown = lampPools()[0]?.slots[0]?.light.visible ?? null;
+  const few = !state.lamps || !state.spotLamps;
+  const saved = {
+    scene: { environment: scene.environment, environmentIntensity: scene.environmentIntensity, background: scene.background,
+      backgroundIntensity: scene.backgroundIntensity, fog: scene.fog },
+    lampScale: state.lampScale ?? 1, box: ENV_BOX.on.value, programs: Boolean(state.indoorPrograms),
+    hemi: hemi && [hemi.color.clone(), hemi.groundColor.clone(), hemi.intensity],
+  };
+  for (const o of hide) o.visible = false;
+  Object.assign(scene, { environment: env, environmentIntensity: 1, background: sky.env ?? null, backgroundIntensity: sky.envIntensity ?? 1, fog: captureFog() });
+  ENV_BOX.on.value = 0;
+  setIndoorPrograms(true);
+  if (hemi) {
+    hemi.color.set(INDOOR.fill.sky);
+    hemi.groundColor.set(INDOOR.fill.ground);
+    hemi.intensity = metering ? INDOOR.fill.intensity : 0;
   }
   // its own lamps, not those the camera stood nearest at the last frame; at probeLamps of their
   // strength: bounced three times their warm light tinted the whole room (#58), while their direct
   // light (the pool under a lamp) stays as it is in the frame
-  const lampScale = state.lampScale ?? 1;
-  aimLamps(room, cube.position, lampScale * INDOOR.probeLamps);
-  if (!state.lamps || !state.spotLamps) setLampScale(lampScale * INDOOR.probeLamps); // few lamps: the scene's own
-  // The photographed sky's dome, the real surroundings, the clear colour and the fog are drawn in
-  // colours pre-compensated for the tone mapping (right on screen, many times too bright as light):
-  // in the capture the windows see the sky light that lights the façades instead, the outdoor
-  // environment map, and nothing hazes.
-  // The rooms the capture cannot see (all but this one and those its doors open onto) are hidden:
-  // they cost nothing, and a storey's rooms are all captured on arrival.
-  const hide = [state.presentation?.dome, state.context?.group, ...hiddenAround(room)].filter((o) => o?.visible);
-  for (const o of hide) o.visible = false;
-  const saved = { background: scene.background, backgroundIntensity: scene.backgroundIntensity, fog: scene.fog };
-  scene.background = state.outdoor?.env ?? null;
-  scene.backgroundIntensity = state.outdoor?.envIntensity ?? 1;
-  scene.fog = null;
-  scene.environment = null;
-  // the bounces carry the sun, the sky and the lamps; the fill is left out (bounced three times it
-  // would multiply itself) and comes back for the metering, as in the final frame
-  const hemi = state.hemi, fill = hemi?.intensity ?? 0;
-  if (hemi) hemi.intensity = 0;
-  let env = null;
-  for (let i = 0; i < INDOOR.bounces; i++) {
-    cube.update(renderer, scene);
-    finite.update(renderer);
-    const next = pmrem.fromCubemap(finite.target.texture).texture;
-    env?.dispose();
-    env = next;
-    scene.environment = env;
-    scene.environmentIntensity = 1;
+  aimLamps(room, at, INDOOR.lamps * INDOOR.probeLamps);
+  // the scene's own lights at their indoor strength, as walking in set them (with few lamps, all of them)
+  const own = few && !metering ? INDOOR.lamps * INDOOR.probeLamps : INDOOR.lamps;
+  if (saved.lampScale !== own) setLampScale(own);
+  try {
+    return fn();
+  } finally {
+    for (const o of hide) o.visible = true;
+    Object.assign(scene, saved.scene);
+    ENV_BOX.on.value = saved.box;
+    setIndoorPrograms(saved.programs);
+    if (hemi) {
+      hemi.color.copy(saved.hemi[0]);
+      hemi.groundColor.copy(saved.hemi[1]);
+      hemi.intensity = saved.hemi[2];
+    }
+    if (saved.lampScale !== own) setLampScale(saved.lampScale);
+    if (shown !== null) showStandIns(shown);
   }
-  if (hemi) hemi.intensity = fill;
-  if (!state.lamps || !state.spotLamps) setLampScale(lampScale);
-  let { luminance, balance, bad } = meterRoom(cube.position);
-  if (bad) {
-    // A lamp set into a surface overflows the half-float capture (Inf), and PMREM turns that into
-    // NaN: the room would draw black, and through the storey's mean every room of its floor (#114).
-    console.warn(`housekit: the light probe of ${room.name} is not finite; the room is lit without it`);
-    env?.dispose();
-    env = null;
-    scene.environment = state.outdoor?.env ?? null; // what roomLightAt draws such a room with
-    ({ luminance, balance } = meterRoom(cube.position));
-  }
-  // the room's box and where it was captured from: glossy surfaces project their reflections on it (#59)
-  const xs = room.polygon.map((q) => q[0]), zs = room.polygon.map((q) => q[1]);
-  const box = { min: new THREE.Vector3(Math.min(...xs), room.y, Math.min(...zs)),
-    max: new THREE.Vector3(Math.max(...xs), room.y + (room.height ?? 2.6), Math.max(...zs)), at: cube.position.clone() };
-  pmrem.dispose();
-  target.dispose();
-  finite.dispose();
-  scene.remove(cube);
-  Object.assign(scene, saved);
-  for (const o of hide) o.visible = true;
-  // a one-off cost, not the frame rate: the slow-frame check leaves it out (a capture inside the
-  // first frames after opening a project must not switch the effects off for the whole visit)
-  state.probeMs = (state.probeMs ?? 0) + (performance.now() - t0);
-  return { env, luminance, balance, box: env ? box : null };
+}
+
+/** The sky a capture's windows see: the outdoor environment (from indoors, the one the walk left outside). */
+function captureSky() {
+  const { scene } = state;
+  return state.indoor && state.outdoor ? state.outdoor : { env: scene.environment, envIntensity: scene.environmentIntensity };
+}
+
+/** A fog of the frame's kind that hazes nothing: a capture draws with the frame's programs (#148). */
+function captureFog() {
+  const fog = state.scene.fog;
+  if (!fog) return null;
+  state.clearFog ??= { exp2: new THREE.FogExp2(0x000000, 0), linear: new THREE.Fog(0x000000, 1e9, 2e9) };
+  return fog.isFogExp2 ? state.clearFog.exp2 : state.clearFog.linear;
 }
 
 /**
- * A copy of a cube capture with every texel finite. A lamp set into a surface overflows a half-float
+ * Copies of cube captures with every texel finite. A lamp set into a surface overflows a half-float
  * capture to Inf, and PMREM's filtering turns Inf into NaN, which then shades the whole room (#114).
  */
-function finiteCube(source) {
-  const target = new THREE.WebGLCubeRenderTarget(source.width, { type: THREE.HalfFloatType });
+function finiteCube(size) {
+  const target = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType });
   const camera = new THREE.CubeCamera(0.1, 10, target);
   const box = new THREE.Mesh(new THREE.BoxGeometry(5, 5, 5), new THREE.ShaderMaterial({
-    uniforms: { tCube: { value: source.texture } },
+    uniforms: { tCube: { value: null } },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
       void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
@@ -2034,7 +2295,11 @@ function finiteCube(source) {
   scene.add(box);
   return {
     target,
-    update: (renderer) => camera.update(renderer, scene),
+    material: box.material,
+    update(renderer, source) {
+      box.material.uniforms.tCube.value = source.texture;
+      camera.update(renderer, scene);
+    },
     dispose() { target.dispose(); box.geometry.dispose(); box.material.dispose(); },
   };
 }
@@ -2046,25 +2311,82 @@ function finiteCube(source) {
  */
 function meterRoom(position) {
   const { renderer, scene } = state;
-  const size = 16;
-  const target = new THREE.WebGLCubeRenderTarget(size, { type: THREE.FloatType });
+  const target = new THREE.WebGLCubeRenderTarget(METER_SIZE, { type: THREE.FloatType });
   const cube = new THREE.CubeCamera(0.05, CAMERA_FAR, target);
   cube.position.copy(position);
   scene.add(cube);
   cube.update(renderer, scene);
   scene.remove(cube);
-  const px = new Float32Array(size * size * 4);
+  const faces = Array.from({ length: 6 }, (_, face) => {
+    const px = new Float32Array(METER_SIZE * METER_SIZE * 4);
+    renderer.readRenderTargetPixels(target, 0, 0, METER_SIZE, METER_SIZE, px, face);
+    return px;
+  });
+  target.dispose();
+  return meterPixels(faces);
+}
+
+const METER_SIZE = 16;
+
+/**
+ * meterRoom in steps (the background's): a face drawn per step, the pixels read once the GPU has drawn them
+ * (a read waits for all the GPU has queued: the captures' faces).
+ */
+function* meterSteps(room, at, env) {
+  const { renderer } = state;
+  const target = new THREE.WebGLCubeRenderTarget(METER_SIZE, { type: THREE.FloatType });
+  const cube = readyCube(new THREE.CubeCamera(0.05, CAMERA_FAR, target), at.x, at.y, at.z);
+  try {
+    for (let face = 0; face < 6; face++) {
+      inCapture(room, at, env, true, () => drawFace(cube, face));
+      yield "meter";
+    }
+    yield { wait: gpuFence(), step: "meter" };
+    return meterPixels(Array.from({ length: 6 }, (_, face) => {
+      const px = new Float32Array(METER_SIZE * METER_SIZE * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, METER_SIZE, METER_SIZE, px, face);
+      return px;
+    }));
+  } finally {
+    target.dispose();
+  }
+}
+
+/** A cube camera at (x, y, z), its six cameras turned for this renderer: ready to draw a face at a time. */
+function readyCube(cube, x, y, z) {
+  cube.position.set(x, y, z);
+  cube.coordinateSystem = state.renderer.coordinateSystem;
+  cube.updateCoordinateSystem();
+  cube.updateMatrixWorld(true);
+  return cube;
+}
+
+/** One face of `cube` drawn, as CubeCamera.update draws it (its target's mipmaps made with the last face). */
+function drawFace(cube, face) {
+  const { renderer, scene } = state;
+  const texture = cube.renderTarget.texture, mipmaps = texture.generateMipmaps, previous = renderer.getRenderTarget();
+  if (face < 5) texture.generateMipmaps = false;
+  renderer.setRenderTarget(cube.renderTarget, face);
+  try {
+    renderer.render(scene, cube.children[face]);
+  } finally {
+    texture.generateMipmaps = mipmaps;
+    renderer.setRenderTarget(previous);
+  }
+  if (face === 5) texture.needsPMREMUpdate = true;
+}
+
+/** The metering's result from the six faces' pixels: the median luminance, the colour balance. */
+function meterPixels(faces) {
   const all = [];
   let bad = 0;
-  for (let face = 0; face < 6; face++) {
-    renderer.readRenderTargetPixels(target, 0, 0, size, size, px, face);
+  for (const px of faces) {
     for (let i = 0; i < px.length; i += 4) {
       const l = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
       if (Number.isFinite(l)) all.push([l, px[i], px[i + 1], px[i + 2]]);
       else bad++;
     }
   }
-  target.dispose();
   if (!all.length) return { luminance: 0, balance: NEUTRAL.clone(), bad };
   all.sort((a, b) => a[0] - b[0]);
   // the room's colour cast (#58): the mean colour of its middle tones (walls, floor, furniture; not
@@ -2160,6 +2482,7 @@ function enterIndoorLight(room, key) {
   }
   const out = state.outdoor;
   state.indoor = room ? { key, name: room.name } : null;
+  setIndoorPrograms(Boolean(room));
   if (room) {
     // the room's own light (fill, dimmed lamps) is on before the capture: what a mirror or a
     // chrome tap then reflects is the room as it is lit, not its unlit ceiling
@@ -2214,12 +2537,20 @@ function captureStorey(y) {
   state.probes ??= new Map();
   state.storeyLight ??= new Map();
   if (state.storeyLight.has(y)) return;
-  const logs = [];
   for (const r of sceneRooms().filter((r) => r.y === y)) {
     const key = `${r.name}@${r.y}`;
-    if (!state.probes.has(key)) state.probes.set(key, roomProbe(r));
-    logs.push(Math.log(Math.max(state.probes.get(key).luminance, 1e-4)));
+    if (!state.probes.has(key)) {
+      if (!state.probes.size) state.probesKey = lightKey();
+      state.probes.set(key, roomProbe(r));
+      logWalk(`capture ${r.name}`);
+    }
   }
+  settleStorey(y);
+}
+
+/** The luminance storey `y` is exposed for, once its rooms are captured. */
+function settleStorey(y) {
+  const logs = sceneRooms().filter((r) => r.y === y).map((r) => Math.log(Math.max(state.probes.get(`${r.name}@${r.y}`).luminance, 1e-4)));
   const bright = logs.sort((a, b) => b - a).slice(0, Math.ceil(logs.length / 2));
   state.storeyLight.set(y, bright.length ? Math.exp(bright.reduce((a, b) => a + b) / bright.length) : null);
 }
@@ -2373,20 +2704,7 @@ function blendEnv(a, b, w) {
     const target = new THREE.WebGLRenderTarget(width, height, { type: THREE.HalfFloatType, format: THREE.RGBAFormat,
       colorSpace: THREE.LinearSRGBColorSpace, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, generateMipmaps: false, depthBuffer: false });
     target.texture.mapping = THREE.CubeUVReflectionMapping;
-    const quad = bl?.quad ?? new FullScreenQuad(new THREE.ShaderMaterial({
-      uniforms: { tA: { value: null }, tB: { value: null }, w: { value: 0 } },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-      fragmentShader: /* glsl */ `
-        uniform sampler2D tA;
-        uniform sampler2D tB;
-        uniform float w;
-        varying vec2 vUv;
-        void main() { gl_FragColor = mix(texture2D(tA, vUv), texture2D(tB, vUv), w); }`,
-      depthTest: false,
-      depthWrite: false,
-    }));
+    const quad = bl?.quad ?? new FullScreenQuad(blendMaterial());
     bl = state.envBlend = { target, quad, a: null, b: null, w: -1 };
   }
   if (bl.a !== a || bl.b !== b || Math.abs(bl.w - w) > 0.002) {
@@ -2399,6 +2717,23 @@ function blendEnv(a, b, w) {
     Object.assign(bl, { a, b, w });
   }
   return bl.target.texture;
+}
+
+function blendMaterial() {
+  return (state.blendMaterial ??= new THREE.ShaderMaterial({
+    uniforms: { tA: { value: null }, tB: { value: null }, w: { value: 0 } },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tA;
+      uniform sampler2D tB;
+      uniform float w;
+      varying vec2 vUv;
+      void main() { gl_FragColor = mix(texture2D(tA, vUv), texture2D(tB, vUv), w); }`,
+    depthTest: false,
+    depthWrite: false,
+  }));
 }
 
 /** A point well inside a polygon: its centroid, or where an L-shaped room's falls outside it, the grid point farthest from its walls. */
@@ -2642,11 +2977,53 @@ function cullRooms(camera) {
  * D3D12) every draw costs: the draw calls were most of a frame, not the pixels. The meshes merged go
  * to a layer no camera draws (MERGED_LAYER), so the 2D plan, the audit and the exports still see the
  * scene as it was built; mirrors, glass and other see-through materials, instanced and multi-material
- * meshes stay as they are. Once, when the walk starts (behind its fade); never headless (the build
- * path's pictures stay those of the built scene). ?merge=0: off.
+ * meshes stay as they are. Once, while the camera rests outdoors (prepareSteps, #148) or when the walk
+ * starts; never headless (the build path's pictures stay those of the built scene). ?merge=0: off.
  */
 function mergeHouse() {
+  const steps = mergeSteps();
+  while (!steps.next().done);
+}
+
+/**
+ * mergeHouse in steps (#148): the groups planned at once, then a merged mesh made per step, and its buffers
+ * sent to the GPU, all out of every view (PREP_LAYER); then the house switches to them at once, so no frame
+ * draws half a merge or uploads it.
+ */
+function* mergeSteps() {
   if (state.mergedGroup || !MERGE || HEADLESS || !state.houseGroup) return;
+  const job = (state.mergeJob ??= planMerge());
+  while (job.next < job.groups.length) {
+    const t0 = performance.now();
+    buildMerged(job, job.groups[job.next++]);
+    job.ms += performance.now() - t0;
+    yield "merge";
+  }
+  if (!job.uploaded && job.merged.children.length) yield { wait: compileOverride(job.merged.children), step: "upload" };
+  while (job.uploaded < job.merged.children.length) {
+    const t0 = performance.now();
+    const batch = job.merged.children.slice(job.uploaded, job.uploaded + 24);
+    drawOnly(batch, { override: true });
+    job.uploaded += batch.length;
+    job.ms += performance.now() - t0;
+    yield "upload";
+  }
+  const t0 = performance.now();
+  for (const { mesh, meshes } of job.made) {
+    mesh.layers.set(0);
+    for (const o of meshes) {
+      o.layers.set(MERGED_LAYER);
+      o.userData.mergedInto = mesh;
+    }
+  }
+  state.mergedGroup = job.merged;
+  state.mergeJob = null;
+  state.meshSpots = state.hiddenAround = state.meshesByRoom = null; // worked out again with the merged meshes
+  state.merge = { meshes: job.from, into: job.made.length, ms: Math.round(job.ms + performance.now() - t0) };
+}
+
+/** Which meshes merge into which: by room (or tile), material, attributes and shadow flags. */
+function planMerge() {
   const t0 = performance.now();
   state.houseGroup.updateMatrixWorld(true);
   const rooms = sceneRooms(), key = (r) => `${r.name}@${r.y}`;
@@ -2670,30 +3047,25 @@ function mergeHouse() {
   });
   const merged = new THREE.Group();
   merged.name = "house-merged";
-  let into = 0, from = 0;
-  for (const { room, meshes } of groups.values()) {
-    if (meshes.length < 2) continue;
-    let geo = null;
-    try {
-      geo = mergeGeometries(meshes.map((o) => plainGeometry(o.geometry).applyMatrix4(o.matrixWorld)), false);
-    } catch { geo = null; }
-    if (!geo) continue;
-    const mesh = new THREE.Mesh(geo, meshes[0].material);
-    mesh.castShadow = meshes[0].castShadow;
-    mesh.receiveShadow = meshes[0].receiveShadow;
-    mesh.userData = { kind: "merged", room, count: meshes.length };
-    merged.add(mesh);
-    for (const o of meshes) {
-      o.layers.set(MERGED_LAYER);
-      o.userData.mergedInto = mesh;
-    }
-    into += 1;
-    from += meshes.length;
-  }
   state.scene.add(merged);
-  state.mergedGroup = merged;
-  state.meshSpots = state.hiddenAround = state.meshesByRoom = null; // worked out again with the merged meshes
-  state.merge = { meshes: from, into, ms: Math.round(performance.now() - t0) };
+  return { groups: [...groups.values()].filter((g) => g.meshes.length >= 2), next: 0, uploaded: 0, merged, made: [], from: 0,
+    ms: performance.now() - t0 };
+}
+
+function buildMerged(job, { room, meshes }) {
+  let geo = null;
+  try {
+    geo = mergeGeometries(meshes.map((o) => plainGeometry(o.geometry).applyMatrix4(o.matrixWorld)), false);
+  } catch { geo = null; }
+  if (!geo) return;
+  const mesh = new THREE.Mesh(geo, meshes[0].material);
+  mesh.castShadow = meshes[0].castShadow;
+  mesh.receiveShadow = meshes[0].receiveShadow;
+  mesh.userData = { kind: "merged", room, count: meshes.length };
+  mesh.layers.set(PREP_LAYER);
+  job.merged.add(mesh);
+  job.made.push({ mesh, meshes });
+  job.from += meshes.length;
 }
 
 // The box glossy reflections are projected on (#59), shared by every patched material: the room's
@@ -2713,7 +3085,8 @@ function setEnvBox(box) {
  * surface (a tile, a worktop, a lacquered front, metal; roughness under 0.5) read it as if the room
  * were infinitely far: a window's reflection slid with the camera. Its reflection vector is now
  * projected on the room's box first (parallax correction), the way the reference tour's captures
- * are. Once, when the walk starts, before its materials are compiled; ?box=0: off.
+ * are. Once, before the walk's materials are compiled; ?box=0: off. Outdoors (setIndoorPrograms) a material
+ * draws with its own program: patching it changes nothing there (#148).
  */
 function boxProjectHouse() {
   if (state.boxProjected || !BOX || !PRESENTATION || HEADLESS || !state.houseGroup) return;
@@ -2727,10 +3100,13 @@ function boxProjectHouse() {
       const base = m.onBeforeCompile, baseKey = m.customProgramCacheKey();
       m.onBeforeCompile = (shader, renderer) => {
         base.call(m, shader, renderer);
+        // the uniforms in every program's set: the material keeps the set of the program made last (an
+        // outdoor one made after the indoor one would leave the box out of it)
         shader.uniforms.envBoxMin = ENV_BOX.min;
         shader.uniforms.envBoxMax = ENV_BOX.max;
         shader.uniforms.envBoxAt = ENV_BOX.at;
         shader.uniforms.envBoxOn = ENV_BOX.on;
+        if (!state.indoorPrograms) return;
         shader.vertexShader = shader.vertexShader
           .replace("#include <common>", "#include <common>\nvarying vec3 vBoxWorld;")
           .replace("#include <project_vertex>", `#include <project_vertex>
@@ -2757,11 +3133,23 @@ vec3 boxProject( vec3 dir ) {
             "reflectVec = inverseTransformDirection( reflectVec, viewMatrix );",
             "reflectVec = inverseTransformDirection( reflectVec, viewMatrix );\n\t\t\treflectVec = boxProject( reflectVec );"));
       };
-      m.customProgramCacheKey = () => `${baseKey}|env-box`;
+      m.customProgramCacheKey = () => (state.indoorPrograms ? `${baseKey}|env-box` : baseKey);
       m.needsUpdate = true;
+      (state.patched ??= new Set()).add(m);
     }
   });
   state.boxPatched = done.size;
+}
+
+/**
+ * The walk's patches (the box projection, the mirrors) in the programs made from now on, or not (#148):
+ * indoors on a presentation page, during a capture, while the walk's programs are compiled; on other
+ * pages while walking. Outdoors the patched materials draw with the programs the outside already has.
+ */
+function setIndoorPrograms(on) {
+  if (Boolean(state.indoorPrograms) === on) return;
+  state.indoorPrograms = on;
+  for (const m of state.patched ?? []) m.needsUpdate = true;
 }
 
 /** A copy of a geometry with plain float attributes and a 32-bit index: merging wants them alike (a GLB's may be quantized, normalized, interleaved). */
@@ -2812,29 +3200,34 @@ function meshesByRoom() {
  */
 function updateMirrors(camera) {
   if (!MIRRORS || !state.walk || !state.houseGroup) return;
-  if (!state.mirrors) {
-    const rooms = sceneRooms(), found = [];
-    state.houseGroup.updateMatrixWorld(true);
-    state.houseGroup.traverse((o) => {
-      if (!isMirror(o)) return;
-      const c = new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3());
-      const room = rooms
-        .filter((r) => c.y > r.y && c.y < r.y + 3.2)
-        .map((r) => ({ r, d: insidePolygon([c.x, c.z], r.polygon) ? 0 : distanceToPolygon([c.x, c.z], r.polygon) }))
-        .filter(({ d }) => d < 0.4)
-        .sort((a, b) => a.d - b.d)[0]?.r;
-      if (room) found.push({ mesh: o, room, inside: (p) => insidePolygon(p, room.polygon) });
-    });
-    // a phone: half the resolution (multisampling stays: next to free on a phone's tiled GPU)
-    const phone = window.matchMedia?.("(pointer: coarse)").matches;
-    state.mirrors = new Mirrors(state.renderer, found, phone ? { scale: 0.5 } : {});
-  }
+  makeMirrors();
   if (!state.mirrors.count) return;
   const here = cameraRoom(camera);
   state.mirrors.update(state.scene, camera, {
     accept: (m) => !!here && roomsSeenFrom(m.room).has(`${here.name}@${here.y}`),
     hidden: (m) => hiddenAround(m.room),
   });
+}
+
+/** The scene's mirrors (kit/mirror.js), found once: their materials draw the reflection only indoors (setIndoorPrograms). */
+function makeMirrors() {
+  if (state.mirrors || !MIRRORS || !state.houseGroup) return;
+  const rooms = sceneRooms(), found = [];
+  state.houseGroup.updateMatrixWorld(true);
+  state.houseGroup.traverse((o) => {
+    if (!isMirror(o)) return;
+    const c = new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3());
+    const room = rooms
+      .filter((r) => c.y > r.y && c.y < r.y + 3.2)
+      .map((r) => ({ r, d: insidePolygon([c.x, c.z], r.polygon) ? 0 : distanceToPolygon([c.x, c.z], r.polygon) }))
+      .filter(({ d }) => d < 0.4)
+      .sort((a, b) => a.d - b.d)[0]?.r;
+    if (room) found.push({ mesh: o, room, inside: (p) => insidePolygon(p, room.polygon) });
+  });
+  // a phone: half the resolution (multisampling stays: next to free on a phone's tiled GPU)
+  const phone = window.matchMedia?.("(pointer: coarse)").matches;
+  state.mirrors = new Mirrors(state.renderer, found, { ...(phone ? { scale: 0.5 } : {}), patched: () => Boolean(state.indoorPrograms) });
+  for (const m of state.mirrors.list) (state.patched ??= new Set()).add(m.mesh.material);
 }
 
 /** A room and the rooms its doors open onto (the openings of the floor plan's partitions), as `name@y` keys. */
@@ -3404,10 +3797,13 @@ async function startWalk(roomName, given = null) {
     if (room) state.walk.jumpTo(room, given ?? givenView(room));
     return;
   }
-  const { Walk } = await import("./walk.js");
-  // into the house behind a short fade (#55): the first room's light is captured and every material
-  // made ready (precompileHouse) before the picture comes back
+  if (!HEADLESS) state.walkLog ??= { t0: performance.now(), last: performance.now(), steps: [] };
+  const { Walk } = await walkModule();
+  logWalk("import walk.js");
+  // into the house behind a short fade (#55): the first room's light is captured and its storey's
+  // programs made (what the background has not done yet, prepareWalk) before the picture comes back
   await fadeThrough(async () => {
+    logWalk("veil");
     const camera = state.camera;
     if (room) {
       // stand in the room, at eye height above its floor, looking along it
@@ -3422,65 +3818,537 @@ async function startWalk(roomName, given = null) {
     state.controls.enabled = false;
     state.walk = new Walk({ camera, canvas: state.renderer.domElement, root: state.houseGroup, renderer: state.renderer, eye: WALK_LENS.eye,
       onChange: () => { state.needsRender = true; } });
+    logWalk("walk grid");
     if (room) state.walk.jumpTo(room, given ?? givenView(room));
+    logWalk("viewpoint");
     window.__walk = state.walk; // debugging
+    if (!PRESENTATION) setIndoorPrograms(true);
     if (!HEADLESS) {
-      mergeHouse();
-      boxProjectHouse();
-      renderFrame(); // the room's own light (its captures), which the materials are made ready for
-      await precompileHouse();
+      if (GLASS === "alpha") seeThroughGlass(state.scene); // a model that arrived after the first frame
+      await prepareWalk(room?.y ?? null);
+      renderFrame(); // the room's own light (its captures)
+      logWalk("first frame");
+      state.frameCheckSkip = Math.max(state.frameCheckSkip ?? 0, 2); // the next frame may still be slow: not the machine
     }
     state.needsRender = true;
-  });
+  }, state.walkLog);
+  closeWalkLog();
   try { parent.postMessage({ type: "house:walking", on: true }, "*"); } catch { /* noop */ }
 }
 
+// The walk made ready in the background (#148). What the first Walk click needs (the house merged, its
+// materials compiled for the indoor light: on the owner's house on a T4, 136 programs, 36 s of a 39 s black
+// veil; the first storey's rooms captured) is done while the camera rests outdoors (PREP.rest ms without a
+// frame), in slices of about PREP.budget ms between frames: none while it moves, and the outside draws as
+// before (the patched materials keep the outside's programs, setIndoorPrograms; a merged mesh is used only
+// once all are made and uploaded). A click before it is done finishes the entry storey's part behind the
+// veil, with its progress (prepareWalk); the rest goes on in the background, walking too. The programs are
+// compiled with KHR_parallel_shader_compile, in the background one object's at a time, the next once they
+// are linked: the browser links on its GPU thread (about 0.35 s a program on a T4), and a frame drawn behind
+// a backlog of them waits for all of it.
+const PREP_LAYER = 28; // what the preparation draws on its own: the merged meshes before they are used, a program's first draw (29: the height maps, 30: merged meshes, 31: the walk grids)
+
+function prepState() {
+  return (state.prep ??= { started: performance.now(), finished: null, failed: null, gen: null, wait: null, rush: false, work: 0, slices: 0, longest: 0, slow: [], log: [],
+    setup: false, reps: [], repKeys: new Map(), compiled: 0, compiledOut: 0, compileMs: 0, longestCompile: 0, programs: 0, ready: 0, pending: [], fences: [], warmed: 0 });
+}
+
+/** A slice of the preparation, from the loop when it draws nothing: the camera at rest, outdoors or walking. */
+function prepTick() {
+  if (!PREP.on || HEADLESS || !state.ready || !state.houseGroup || state.preparing) return;
+  if (performance.now() - (state.lastDraw ?? 0) < PREP.rest || state.dollhouse || state.tour?.running || picking || state.studyBusy) return;
+  const p = prepState();
+  if (!state.walk && state.probes?.size && state.probesKey !== lightKey()) dropProbes();
+  if (p.finished) return;
+  if (p.wait) {
+    if (!p.wait()) return;
+    p.wait = null;
+  }
+  p.gen ??= prepareSteps(entryStorey());
+  const t0 = performance.now(), counts = FRAME_LOG && gpuCounts(), steps = FRAME_LOG && new Set();
+  try {
+    for (;;) {
+      const s0 = performance.now(), before = gpuCounts();
+      const { value, done } = p.gen.next();
+      slowStep(p, performance.now() - s0, value, before);
+      steps?.add(typeof value === "string" ? value : value?.step ?? "end");
+      if (done) {
+        p.gen = null;
+        p.finished = performance.now();
+        break;
+      }
+      if (value?.wait) {
+        p.wait = value.wait;
+        break;
+      }
+      if (performance.now() - t0 >= PREP.budget) break;
+    }
+  } catch (err) {
+    p.gen = null;
+    p.failed = String(err?.message ?? err);
+    p.finished = performance.now();
+    console.warn(`housekit: the walk's preparation stopped: ${p.failed}`);
+  }
+  const dt = performance.now() - t0;
+  p.work += dt;
+  p.slices += 1;
+  p.longest = Math.max(p.longest, dt);
+  if (FRAME_LOG) {
+    // ?framelog=1: each slice, when and what it did, beside the frames (__house.walkPrep.background.log)
+    p.log.push([Math.round(t0), Math.round(dt), [...steps].join(" "), ...gpuCounts().map((n, i) => n - counts[i])]);
+    if (p.log.length > 2000) p.log.splice(0, 1000);
+  }
+  // the next frame may wait for the GPU thread to translate what this slice compiled: not the machine
+  state.frameCheckSkip = Math.max(state.frameCheckSkip ?? 0, 1);
+}
+
 /**
- * Every material of the house made ready for the walk, behind the fade into it (#55). A room nobody had
- * looked at froze the first glide into it for up to a second: three compiles a material's program when
- * its object is first drawn, and again when what the program depends on changes (indoors: the rooms'
- * captured light, a smaller environment than the outdoor one; the mirrors' patched materials); and the
- * GPU driver (ANGLE on D3D12 at least) finishes a program only at its first draw. So: compiled with the
- * room's light on, into the composer's target (linear, not tone mapped: the canvas's variants would
- * never be used), then the whole house drawn once through the composer with nothing culled.
+ * The slowest steps of the background (debugging, __house.walkPrep): the frame they could have held up, with
+ * the programs, textures and geometries they added.
  */
-async function precompileHouse() {
-  if (state.precompiled || HEADLESS || !state.renderer?.compileAsync) return;
-  state.precompiled = true;
-  const { renderer, scene, camera, composer } = state;
-  if (GLASS === "alpha") seeThroughGlass(scene); // a model that arrived after the first frame
-  const t0 = performance.now(), before = renderer.info.programs.length;
-  const target = composer ? composer.renderTarget1 : null;
-  // and the way out (#147): outdoors by day the sky's environment and no lamp stand-ins, other programs
-  const out = lampPools().length > 0 && daylight();
-  const previous = renderer.getRenderTarget();
-  renderer.setRenderTarget(target); // the programs are made now; only the wait for them is async
-  const done = [renderer.compileAsync(scene, camera)];
-  if (out) done.push(asOutdoors(false, () => renderer.compileAsync(scene, camera)));
-  renderer.setRenderTarget(previous);
-  await Promise.all(done).catch((err) => console.warn(`housekit: precompile: ${err?.message ?? err}`));
-  const culled = [];
+function slowStep(p, ms, value, before) {
+  if (ms < 30) return;
+  const added = gpuCounts().map((n, i) => n - before[i]);
+  p.slow.push([Math.round(ms), typeof value === "string" ? value : value?.step ?? "end", ...added]);
+  p.slow.sort((a, b) => b[0] - a[0]);
+  p.slow.length = Math.min(p.slow.length, 12);
+}
+
+function gpuCounts() {
+  const { info } = state.renderer;
+  return [info.programs?.length ?? 0, info.memory.textures, info.memory.geometries];
+}
+
+/** The storey a walk most likely starts on (startWalk's default room), or the walker's. */
+function entryStorey() {
+  const rooms = sceneRooms();
+  const here = state.walk ? cameraRoom(state.camera) : null;
+  const room = here ?? rooms.find((r) => r.use === "hall") ?? [...rooms].sort((a, b) => b.area - a.area)[0];
+  return room?.y ?? null;
+}
+
+/**
+ * The preparation in steps: the merge, the patches, the walk's programs of storey `first` and of what is in
+ * no room (the shell, the outside), the rooms' captures of storey `first`; then the other storeys' programs
+ * and captures, the programs of the way out, each program drawn once. `rest` false: storey `first` only,
+ * with what the camera has in view (another storey through a stairwell). Each step done is not done again
+ * (another generator takes over where one was dropped); a step may ask to wait ({ wait }: a GPU fence,
+ * programs still linking, pixels on their way back).
+ */
+function* prepareSteps(first, { rest = true } = {}) {
+  const p = state.prep;
+  yield* mergeSteps();
+  if (!p.setup) {
+    walkModule().catch(() => {}); // fetched now: the click does not wait for it
+    boxProjectHouse();
+    makeMirrors();
+    yield "setup";
+    if (PRESENTATION && INDOOR.probe) {
+      yield* compileProbeSteps();
+      probeKit();
+      yield "probe kit";
+    }
+    yield { wait: () => state.walkModule !== undefined, step: "setup" };
+    if (state.walkModule) yield { wait: compileWalkPrograms(), step: "setup" };
+    p.setup = true;
+  }
+  listReps(); // again at each start: what arrived since (the surroundings switched, a model loaded late)
+  yield "list";
+  const others = [...new Set(sceneRooms().map((r) => r.y))].filter((y) => y !== first);
+  const captures = PRESENTATION && INDOOR.probe;
+  const entry = p.reps.filter((r) => r.storeys.has(first) || r.storeys.has(null));
+  yield* compileSteps(entry);
+  if (!rest) yield* compileSteps(repsInView());
+  else yield* warmSteps(entry);
+  if (captures && first !== null) yield* captureSteps(first);
+  if (!rest) return;
+  yield* compileSteps(p.reps);
+  yield* warmSteps(p.reps);
+  if (captures) for (const y of others) yield* captureSteps(y);
+  yield* compileSteps(p.reps, { out: true });
+}
+
+/**
+ * One object per material and kind of object (instanced, skinned, its attributes: what changes a program),
+ * with the storeys whose rooms have it (null: in no room, the shell and the outside), as the walk draws them.
+ * Those not listed yet are added to state.prep.reps.
+ */
+function listReps() {
+  const { scene, camera } = state;
+  const reps = state.prep.repKeys, list = state.prep.reps;
+  const storeyOf = new Map();
+  for (const { y, meshes } of meshesByRoom().values()) for (const o of meshes) storeyOf.set(o, y);
+  const shown = (o) => { for (let a = o; a; a = a.parent) if (!a.visible) return false; return true; };
   scene.traverse((o) => {
-    if ((o.isMesh || o.isPoints || o.isLine) && o.frustumCulled) {
+    if (!(o.isMesh || o.isPoints || o.isLine || o.isSprite) || !o.layers.test(camera.layers) || !shown(o)) return;
+    const kind = repKind(o);
+    const y = storeyOf.get(o) ?? null;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      if (!m) continue;
+      const k = `${m.uuid}|${kind}`;
+      if (reps.has(k)) reps.get(k).storeys.add(y);
+      else {
+        reps.set(k, { object: o, storeys: new Set([y]), done: false, out: false, warm: false });
+        list.push(reps.get(k));
+      }
+    }
+  });
+}
+
+/** What of an object besides its material makes its program (instanced, skinned, its attributes). */
+function repKind(o) {
+  const g = o.geometry;
+  return [o.isInstancedMesh ? `i${o.instanceColor ? "c" : ""}${o.morphTexture ? "m" : ""}` : "", o.isBatchedMesh ? "b" : "", o.isSkinnedMesh ? "s" : "",
+    o.isPoints ? "p" : "", g ? Object.keys(g.attributes).sort().join(",") : "", g?.attributes.color?.itemSize ?? "", g ? Object.keys(g.morphAttributes).join(",") : ""].join("|");
+}
+
+/** The objects listed (listReps) that the camera has in its frustum: what its next frame draws. */
+function repsInView() {
+  const { scene, camera } = state;
+  camera.updateMatrixWorld();
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  const found = new Set();
+  scene.traverseVisible((o) => {
+    if (!(o.isMesh || o.isPoints || o.isLine || o.isSprite) || !o.layers.test(camera.layers)) return;
+    if (o.frustumCulled && !(o.isSprite ? frustum.intersectsSprite(o) : frustum.intersectsObject(o))) return;
+    const kind = repKind(o);
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      const r = m && state.prep.repKeys.get(`${m.uuid}|${kind}`);
+      if (r) found.add(r);
+    }
+  });
+  return [...found];
+}
+
+/**
+ * The walk's programs of `reps`, or with `out` those of the way out (outdoors by day, the walk's patches
+ * off: mostly the outside's own already), compiled one object at a time in the background, eight at a time
+ * behind the veil.
+ */
+function* compileSteps(reps, { out = false } = {}) {
+  const p = state.prep, { renderer, scene, camera } = state;
+  // renderer.compile(holder, camera, scene): these objects' materials, with the scene's lights, fog and environment
+  const holder = { objects: [], traverse(fn) { for (const o of this.objects) fn(o); }, traverseVisible() {} };
+  const flag = out ? "out" : "done";
+  // by the clipping planes they are drawn with: a batch is compiled with one clipping state
+  const todo = reps.filter((r) => !r[flag]).map((r) => [clipsOf(r.object), r]).sort((a, b) => a[0] - b[0]);
+  for (let i = 0; i < todo.length;) {
+    const clips = todo[i][0];
+    let end = Math.min(todo.length, i + (p.rush ? 8 : 1));
+    for (let j = i + 1; j < end; j++) if (todo[j][0] !== clips) end = j;
+    const batch = todo.slice(i, (i = end)).map(([, r]) => r);
+    const before = renderer.info.programs.length, t0 = performance.now();
+    holder.objects = batch.map((r) => r.object);
+    clipState(clips);
+    (out ? withOutdoorVariant : withIndoorVariant)(() => renderer.compile(holder, camera, scene));
+    const dt = performance.now() - t0;
+    p.compileMs += dt;
+    p.longestCompile = Math.max(p.longestCompile, dt);
+    for (const r of batch) r[flag] = true;
+    if (out) p.compiledOut += batch.length;
+    else p.compiled += batch.length;
+    const made = renderer.info.programs.slice(before);
+    if (!made.length) {
+      yield "compile";
+      continue;
+    }
+    p.programs += made.length;
+    p.pending.push(...made);
+    const fence = gpuFence();
+    p.fences.push({ done: fence, n: made.length });
+    // in the background, the next batch once these are linked (T4: orbiting after a rest that had sent eight
+    // at once, frames of 200-900 ms)
+    yield p.rush ? "compile" : { wait: () => fence() && made.every((q) => !q.program || q.isReady()), step: "compile" };
+  }
+  yield { wait: programsReady, step: "compile" };
+}
+
+/** Whether every program the preparation compiled is ready to draw (only asked once the browser has translated them all). */
+function programsReady() {
+  const p = state.prep;
+  while (p.fences.length && p.fences[0].done()) p.ready += p.fences.shift().n;
+  if (p.fences.length) return false;
+  while (p.pending.length && (!p.pending[0].program || p.pending[0].isReady())) p.pending.shift(); // (no program: released since)
+  return !p.pending.length;
+}
+
+/** A fence after the commands sent so far: done() once the GPU thread has run them (it does not wait for it). */
+function gpuFence() {
+  const gl = state.renderer.getContext();
+  const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!sync) return () => true;
+  gl.flush();
+  let signalled = false;
+  return () => {
+    if (!signalled && gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED) {
+      signalled = true;
+      gl.deleteSync(sync);
+    }
+    return signalled;
+  };
+}
+
+/** The rooms of storey `y` captured, a bounce per step, and the storey's exposure. */
+function* captureSteps(y) {
+  const p = state.prep;
+  state.probes ??= new Map();
+  state.storeyLight ??= new Map();
+  if (state.storeyLight.has(y)) return;
+  for (const r of sceneRooms().filter((q) => q.y === y)) {
+    const key = `${r.name}@${r.y}`;
+    if (state.probes.has(key)) continue;
+    const steps = probeSteps(r, { fine: !p.rush });
+    let step = steps.next();
+    try {
+      while (!step.done) {
+        yield step.value;
+        step = steps.next();
+      }
+    } finally {
+      if (!step.done) steps.return();
+    }
+    if (state.probes.has(key)) step.value.env?.dispose(); // the walk reached the storey first
+    else {
+      if (!state.probes.size) state.probesKey = lightKey();
+      state.probes.set(key, step.value);
+    }
+    yield "meter";
+  }
+  if (!state.storeyLight.has(y)) settleStorey(y);
+}
+
+/**
+ * Each program of `reps` drawn once, with the walk's light, into a small target: a driver may finish a
+ * program only at its first draw (ANGLE on D3D), and that draw sends the object's buffers and textures to
+ * the GPU, which the captures would otherwise wait for.
+ */
+function* warmSteps(reps) {
+  const p = state.prep, { renderer } = state;
+  if (!state.composer) return; // the frames go to the canvas: nothing here to draw them like
+  const todo = reps.filter((r) => !r.warm);
+  for (let i = 0; i < todo.length; i += 4) {
+    const batch = todo.slice(i, i + 4).map((r) => r.object);
+    // their textures first, one per step: a large one is a slice of its own
+    for (const o of batch) {
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+        for (const t of Object.values(m ?? {})) {
+          if (!t?.isTexture || t.isRenderTargetTexture || !t.version || renderer.properties.get(t).__version === t.version) continue;
+          renderer.initTexture(t);
+          yield "texture";
+        }
+      }
+    }
+    withIndoorVariant(() => drawOnly(batch));
+    for (const r of todo.slice(i, i + 4)) r.warm = true;
+    p.warmed += batch.length;
+    yield "warm";
+  }
+}
+
+/**
+ * `fn` run with the scene as the walk draws it indoors (for what makes a program: a probe's environment, the
+ * lamps' stand-ins, the walk's patches, the composer's linear target), then as it was.
+ */
+function withIndoorVariant(fn) {
+  const { renderer, scene } = state;
+  const shown = lampPools()[0]?.slots[0]?.light.visible ?? null;
+  const saved = { environment: scene.environment, target: renderer.getRenderTarget(), programs: Boolean(state.indoorPrograms) };
+  if (PRESENTATION && INDOOR.probe) scene.environment = probeKit().black;
+  setIndoorPrograms(true);
+  if (shown !== null) showStandIns(true);
+  if (state.composer) renderer.setRenderTarget(prepDraw().target);
+  try {
+    return fn();
+  } finally {
+    scene.environment = saved.environment;
+    setIndoorPrograms(saved.programs);
+    if (shown !== null) showStandIns(shown);
+    renderer.setRenderTarget(saved.target);
+  }
+}
+
+/** `fn` run with the scene as the walk leaves it, outdoors by day (the sky's environment, no stand-ins, no patches); then as it was. */
+function withOutdoorVariant(fn) {
+  const { renderer } = state;
+  const saved = { target: renderer.getRenderTarget(), programs: Boolean(state.indoorPrograms) };
+  setIndoorPrograms(false);
+  if (state.composer) renderer.setRenderTarget(prepDraw().target);
+  try {
+    return asOutdoors(!daylight(), fn);
+  } finally {
+    setIndoorPrograms(saved.programs);
+    renderer.setRenderTarget(saved.target);
+  }
+}
+
+function prepDraw() {
+  return (state.prepDraw ??= { target: new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), camera: new THREE.PerspectiveCamera(),
+    material: new THREE.MeshBasicMaterial({ fog: false }) });
+}
+
+/**
+ * Only `objects` drawn (each whole, wherever it is), with the scene's lights, into a small target: their
+ * programs' first draw, their buffers uploaded. `override`: with one plain material (the buffers only).
+ */
+function drawOnly(objects, { override = false } = {}) {
+  const { renderer, scene } = state;
+  const d = prepDraw();
+  d.camera.layers.set(PREP_LAYER);
+  const marked = [], culled = [];
+  if (!override) {
+    scene.traverseVisible((o) => {
+      if (o.isLight && o.layers.isEnabled(0) && !o.layers.isEnabled(PREP_LAYER)) {
+        o.layers.enable(PREP_LAYER);
+        marked.push(o);
+      }
+    });
+  }
+  for (const o of objects) {
+    if (!o.layers.isEnabled(PREP_LAYER)) {
+      o.layers.enable(PREP_LAYER);
+      marked.push(o);
+    }
+    if (o.frustumCulled) {
       o.frustumCulled = false;
       culled.push(o);
     }
-  });
-  // the whole chain: the scene into the composer's target, and the ambient occlusion's own pass,
-  // which draws every object again with its normals material
-  if (state.chain) drawChain(state.chain);
-  else renderer.render(scene, camera);
-  if (out) {
-    asOutdoors(false, () => {
-      renderer.setRenderTarget(target);
-      renderer.render(scene, camera);
-      renderer.setRenderTarget(previous);
-    });
   }
-  for (const o of culled) o.frustumCulled = true;
-  state.frameCheckSkip = Math.max(state.frameCheckSkip ?? 0, 2); // the next frame may still be slow: not the machine
-  state.precompile = { env: scene.environment?.image?.height ?? null, indoor: !!state.indoor, programs: [before, renderer.info.programs.length],
-    ms: Math.round(performance.now() - t0) };
+  const saved = { target: renderer.getRenderTarget(), override: scene.overrideMaterial, background: scene.background, shadows: renderer.shadowMap.needsUpdate };
+  renderer.shadowMap.needsUpdate = false;
+  if (override) {
+    scene.overrideMaterial = d.material;
+    scene.background = null;
+  }
+  renderer.setRenderTarget(d.target);
+  try {
+    renderer.render(scene, d.camera);
+  } finally {
+    renderer.setRenderTarget(saved.target);
+    scene.overrideMaterial = saved.override;
+    scene.background = saved.background;
+    renderer.shadowMap.needsUpdate = saved.shadows;
+    for (const o of marked) o.layers.disable(PREP_LAYER);
+    for (const o of culled) o.frustumCulled = true;
+  }
+}
+
+/** walk.js, imported once (the preparation fetches it before the click). */
+function walkModule() {
+  state.walkImport ??= import("./walk.js").then((m) => (state.walkModule = m), (err) => {
+    state.walkImport = null;
+    state.walkModule = null;
+    throw err;
+  });
+  return state.walkImport;
+}
+
+/** What the rooms' captures depend on outside the house: the sun, the sky, the surroundings drawn (their shadows). */
+function lightKey() {
+  const { sun } = state;
+  const at = state.accumulate?.sunBase ?? sun?.position;
+  const sky = captureSky();
+  return [at ? at.toArray().map((v) => v.toFixed(3)).join(",") : "", sun?.intensity ?? "", sun?.color.getHexString() ?? "", sky.env?.uuid ?? "",
+    sky.envIntensity ?? "", state.context?.mode ?? "", state.context?.roofs ?? "", state.context?.group?.visible ?? ""].join("|");
+}
+
+/**
+ * The rooms' captures dropped (the light changed since): the background, or the next walk, captures them
+ * again. The objects are listed again too (the surroundings switched: other objects); the programs made stay.
+ */
+function dropProbes() {
+  for (const q of state.probes?.values() ?? []) q.env?.dispose();
+  state.probes?.clear();
+  state.storeyLight?.clear();
+  state.probesKey = null;
+  const p = state.prep;
+  if (p) {
+    p.gen?.return();
+    Object.assign(p, { gen: null, wait: null, finished: null });
+  }
+}
+
+/**
+ * Behind the veil, what the walk on storey `y` needs and the background has not done yet (#148): the merge,
+ * the walk's programs (all at once, compiled in parallel), the storey's rooms' captures; the veil says how
+ * far it is. The rest goes on in the background (?prep=0: none, as up to v47; the other storeys are
+ * captured when the walk reaches them).
+ */
+async function prepareWalk(y) {
+  if (HEADLESS) return;
+  const { renderer } = state;
+  if (!state.indoor && state.probes?.size && state.probesKey !== lightKey()) dropProbes();
+  const p = prepState();
+  p.gen?.return();
+  p.gen = null;
+  p.wait = null;
+  const t0 = performance.now(), programs = renderer.info.programs.length;
+  const job = state.mergeJob;
+  const base = { merge: state.mergedGroup ? 1 : job ? (job.next + job.uploaded) / Math.max(1, job.groups.length * 2) : 0, setup: p.setup,
+    ready: p.ready, programs: p.programs, probes: state.probes?.size ?? 0 };
+  const rooms = PRESENTATION && INDOOR.probe && !state.storeyLight?.has(y) ? sceneRooms().filter((r) => r.y === y && !state.probes?.has(`${r.name}@${r.y}`)).length : 0;
+  const progress = () => {
+    const merge = state.mergedGroup ? 1 : state.mergeJob ? (state.mergeJob.next + state.mergeJob.uploaded) / Math.max(1, state.mergeJob.groups.length * 2) : 0;
+    const total = (1 - base.merge) * 3 + (base.setup ? 0 : 1) + (p.programs - base.programs) + rooms * 1.2;
+    const done = (merge - base.merge) * 3 + (p.setup && !base.setup ? 1 : 0) + Math.min(p.ready - base.ready, p.programs - base.programs) +
+      Math.min(rooms, (state.probes?.size ?? 0) - base.probes) * 1.2;
+    return total > 0 ? Math.max(0, Math.min(1, done / total)) : 1;
+  };
+  const say = () => {
+    if (state.veilText && performance.now() - t0 > 250) state.veilText.textContent = `Preparing the walk… ${Math.floor(progress() * 100)} %`;
+  };
+  const frame = () => new Promise((done) => requestAnimationFrame(() => done()));
+  const gen = prepareSteps(y, { rest: false });
+  state.preparing = true;
+  p.rush = true;
+  let painted = performance.now(), phase = null;
+  const phaseOf = (v) => ({ upload: "merge", "probe kit": "setup", bounce: "capture", meter: "capture", texture: "warm" })[v] ?? v;
+  try {
+    for (;;) {
+      const { value, done } = gen.next();
+      const now = typeof value === "string" ? value : value?.step ?? null;
+      if (phase && (done || phaseOf(now) !== phase)) logWalk(`prepare: ${phase}`);
+      phase = done ? null : phaseOf(now);
+      if (done) break;
+      if (value?.wait) {
+        while (!value.wait()) {
+          say();
+          await frame();
+        }
+      }
+      if (performance.now() - painted > 120) {
+        say();
+        await frame();
+        painted = performance.now();
+      }
+    }
+  } catch (err) {
+    console.warn(`housekit: the walk's preparation failed: ${err?.message ?? err}`);
+  } finally {
+    p.rush = false;
+    state.preparing = false;
+    if (state.veilText) state.veilText.textContent = "";
+  }
+  state.precompile = { programs: [programs, renderer.info.programs.length], ms: Math.round(performance.now() - t0), background: Boolean(p.finished) };
+  logWalk("prepare");
+}
+
+/** The background's progress: each task's share done (merge, patches, programs, captures, first draws), weighted by its rough cost. */
+function prepProgress() {
+  const p = state.prep;
+  const job = state.mergeJob;
+  const rooms = PRESENTATION && INDOOR.probe ? sceneRooms() : [];
+  const reps = p.reps?.length ?? 0;
+  const tasks = [
+    ["merge", 1, state.mergedGroup ? 1 : job ? (job.next + job.uploaded) / Math.max(1, job.groups.length * 2) : 0],
+    ["setup", 0.5, p.setup ? 1 : 0],
+    ["programs", 6, reps ? Math.min(1, p.compiled / reps) : 0],
+    ["way out", 1, reps ? Math.min(1, p.compiledOut / reps) : 0],
+    ["captures", 0.4 * rooms.length, rooms.length ? Math.min(1, (state.probes?.size ?? 0) / rooms.length) : 1],
+    ["draws", 1, !state.composer ? 1 : reps ? Math.min(1, p.warmed / reps) : 0],
+  ];
+  const total = tasks.reduce((a, t) => a + t[1], 0);
+  const done = p.finished ? total : tasks.reduce((a, t) => a + t[1] * t[2], 0);
+  return { done, total, tasks: tasks.map(([name, , f]) => [name, Math.round(f * 100)]) };
 }
 
 /** `fn` run with the scene lit as outdoors (the sky's environment), the lamps' stand-ins drawn or not; then as it was. */
@@ -3727,15 +4595,16 @@ async function goToRoom(roomName) {
       return "glide";
     }
   }
-  await fadeThrough(() => {
+  await fadeThrough(async () => {
     if (Math.abs(room.y - w.floorY) >= 0.5) {
       // onto the other storey: the walk finds its floor (its grids are kept once worked out)
       let cx = 0, cz = 0;
       for (const [x, z] of room.polygon) { cx += x / room.polygon.length; cz += z / room.polygon.length; }
       state.camera.position.set(cx, room.y + 0.02 + w.eye, cz);
       w.sync();
-    }
-    w.jumpTo(room, given);
+      w.jumpTo(room, given);
+      await prepareWalk(room.y);
+    } else w.jumpTo(room, given);
   });
   return "fade";
 }
@@ -3745,7 +4614,7 @@ async function goToRoom(roomName) {
  * drawn (its rooms captured, the exposure and the lamps set at once rather than gliding there), then
  * the picture comes back.
  */
-async function fadeThrough(change) {
+async function fadeThrough(change, log = null) {
   const frame = () => new Promise((done) => requestAnimationFrame(() => done()));
   const settle = () => {
     if (state.exposureTarget !== undefined) applyExposure(state.exposureTarget);
@@ -3759,21 +4628,45 @@ async function fadeThrough(change) {
   }
   if (!state.veil) {
     state.veil = document.createElement("div");
-    state.veil.style.cssText = `position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;z-index:5;transition:opacity ${TRANSITION.fade}s ease`;
+    state.veil.style.cssText = `position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;z-index:5;transition:opacity ${TRANSITION.fade}s ease;display:flex;align-items:center;justify-content:center`;
+    state.veilText = document.createElement("div");
+    state.veilText.style.cssText = "color:#fff;font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;letter-spacing:0.02em;opacity:0.85;font-variant-numeric:tabular-nums";
+    state.veil.append(state.veilText);
     document.body.append(state.veil);
   }
+  state.veilText.textContent = "";
   const veil = state.veil;
   veil.style.opacity = "1";
   await new Promise((done) => setTimeout(done, TRANSITION.fade * 1000));
   await change();
   state.needsRender = true;
   await frame(); // the first frame captures the new storey's rooms: the light is right after it
+  if (log) logWalk("frame 1");
   settle();
   state.needsRender = true;
   await frame();
   await frame();
+  if (log) {
+    logWalk("frames 2-3");
+    log.picture = Math.round(performance.now() - log.t0);
+  }
   veil.style.opacity = "0";
   await new Promise((done) => setTimeout(done, TRANSITION.fade * 1000));
+  if (log) logWalk("veil gone");
+}
+
+/** A step of the first walk's timeline (#148): the time since the last one, since the click, the programs made so far. */
+function logWalk(step) {
+  const log = state.walkLog;
+  if (!log || log.total !== undefined) return;
+  const now = performance.now();
+  log.steps.push({ step, ms: Math.round(now - log.last), at: Math.round(now - log.t0), programs: state.renderer?.info.programs?.length ?? 0 });
+  log.last = now;
+}
+
+function closeWalkLog() {
+  const log = state.walkLog;
+  if (log && log.total === undefined) log.total = Math.round(performance.now() - log.t0);
 }
 
 /**
@@ -3805,6 +4698,7 @@ function stopWalk() {
   if (document.pointerLockElement) document.exitPointerLock();
   state.walk = null;
   window.__walk = null;
+  if (!PRESENTATION) setIndoorPrograms(false);
   state.camera.fov = state.savedFov ?? DEFAULT_FOV;
   state.camera.updateProjectionMatrix();
   // orbit on around what the walker was looking at

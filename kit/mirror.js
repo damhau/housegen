@@ -42,16 +42,18 @@ const BIAS = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 
 /**
  * The mirror's material, patched: the planar reflection (`tMirror`, projected with `mirrorMatrix`)
  * replaces the environment's radiance while `mirrorOn` is 1, fully on polished parts, not at all
- * on rough ones. A clone: each mirror has its own reflection.
+ * on rough ones. A clone: each mirror has its own reflection. While `patched()` is false (outdoors) it draws
+ * with the original's program: the patch costs nothing where no mirror is drawn (#148).
  */
-function mirrorMaterial(original) {
+function mirrorMaterial(original, patched) {
   const m = original.clone();
   const uniforms = { tMirror: { value: null }, mirrorMatrix: { value: new THREE.Matrix4() }, mirrorOn: { value: 0 } };
   const base = original.onBeforeCompile;
-  const baseKey = original.customProgramCacheKey();
   m.onBeforeCompile = (shader, renderer) => {
     base.call(m, shader, renderer);
+    // the uniforms in every program's set: the material keeps the set of the program made last
     Object.assign(shader.uniforms, uniforms);
+    if (!patched()) return;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nuniform mat4 mirrorMatrix;\nvarying vec4 vMirrorUv;")
       .replace("#include <project_vertex>", "#include <project_vertex>\n\tvMirrorUv = mirrorMatrix * modelMatrix * vec4( transformed, 1.0 );");
@@ -62,13 +64,13 @@ function mirrorMaterial(original) {
 		radiance = mix( radiance, texture2DProj( tMirror, vMirrorUv ).rgb, mirrorOn * ( 1.0 - smoothstep( 0.08, 0.3, material.roughness ) ) );
 	#endif`);
   };
-  m.customProgramCacheKey = () => `${baseKey}|planar-mirror`;
+  m.customProgramCacheKey = () => (patched() ? `${original.customProgramCacheKey()}|planar-mirror` : original.customProgramCacheKey());
   m.userData.mirror = uniforms;
   return m;
 }
 
 class Mirror {
-  constructor(mesh, room, inside) {
+  constructor(mesh, room, inside, patched) {
     this.mesh = mesh;
     this.room = room;
     mesh.updateMatrixWorld(true);
@@ -87,7 +89,7 @@ class Mirror {
     this.worldBox = new THREE.Box3().setFromPoints(this.corners);
     this.faceRoom(inside);
     this.fallback = mesh.material;
-    mesh.material = mirrorMaterial(mesh.material);
+    mesh.material = mirrorMaterial(mesh.material, patched);
     this.uniforms = mesh.material.userData.mirror;
   }
 
@@ -102,12 +104,13 @@ class Mirror {
 /**
  * The mirrors of a scene and the one render target they share (one mirror is drawn per frame):
  * `mirrors` = [{ mesh, room, inside([x, z]) }] (the room it hangs in, whether a point is in it).
- * `update` before the frame's render, `done` after it.
+ * `update` before the frame's render, `done` after it. `patched()`: whether the materials draw with the
+ * reflection's program now (false: the original's).
  */
 export class Mirrors {
-  constructor(renderer, mirrors, { scale = 1, samples = 4, reach = 10 } = {}) {
+  constructor(renderer, mirrors, { scale = 1, samples = 4, reach = 10, patched = () => true } = {}) {
     this.renderer = renderer;
-    this.list = mirrors.map(({ mesh, room, inside }) => new Mirror(mesh, room, inside));
+    this.list = mirrors.map(({ mesh, room, inside }) => new Mirror(mesh, room, inside, patched));
     this.scale = scale;
     this.samples = samples;
     this.reach = reach;

@@ -143,6 +143,45 @@ it compiled 79 and 21 programs). v47 compiles four there, material variants made
 light (box-projected `env-box`, planar mirrors), which the walk's precompile, done in the first room, does
 not make. Walking out of the house costs one frame of about 350 ms without compiling anything.
 
+## Walk start (2026-12-03, renderer v48, #148)
+
+In v47, the first Walk click waited behind a black veil for everything the walk needs: the house merged, its
+materials compiled for the indoor light (136 programs, 36 s of the 40 s wait on a T4), and the first storey's
+rooms captured. v48 does that work while the camera rests outdoors (400 ms without a frame), in slices of about
+12 ms between frames, and stops while the camera moves:
+
+- The house is merged, then the box projection and the mirrors' patches are set up. Outdoors, the patched
+  materials keep the outside's programs.
+- The capture programs (PMREM, copy, blend, sky) and the walk grid's programs are compiled.
+- The walk's programs are compiled storey by storey, one object at a time with `KHR_parallel_shader_compile`.
+  The next object waits until the previous programs are linked: the browser links them on its GPU thread
+  (about 0.35 s each on a T4), and a frame drawn behind a backlog of eight held an orbit for 200–900 ms.
+- Each program is drawn once into a small target, which sends its textures and buffers to the GPU.
+- Every room is captured, one cube face per step, and the metering is read back after a GPU fence.
+- The programs used on the way out are compiled last.
+
+A click before the preparation is done finishes, behind the veil, only the entry storey's part and what the
+camera has in view. The veil shows `Preparing the walk… N %`, and the rest continues in the background while you
+walk. `__house.walkPrep` returns the first walk's timeline, the background's progress and the rooms' captured
+luminance. `?prep=0` does all of it behind the veil at the click, as v47 did.
+
+Measured on a Modal T4 at the owner's screen, on Montelly (cdc30a72d1ac, version 30), with the presentation
+look and the surroundings:
+
+| Click on Walk to the room's picture | v47 | v48 |
+|---|---|---|
+| right after the page is ready | 40.1 s | 11.9 s |
+| with the preparation half done | 40.1 s | 1.3 s |
+| with the preparation done (about 18 s of rest) | 40.1 s | 0.75 s |
+
+Orbiting outside with 1.5 s rests (2,000 frames), CPU p50 went from 22.9 ms to 13.6 ms: once the merge is done,
+the outside draws the merged meshes, as it did after a walk in v47. Two frames took 82 ms and 88 ms, at the
+start of a move that followed a rest in which a program was still linking; v47 had no frame over 31 ms. The
+outside looks the same: v47 and v48 screenshots differ by as much as two v47 runs do. 18 of the 19 rooms'
+captured luminance match v47 to 4 digits. The bathroom on the top floor is 1 % brighter: v47 captured the
+storeys it reached later with the box projection of the room the walker stood in, while v48 captures every room
+with it off, as v47 did for the first storey.
+
 ## Not done yet, in the order to try them
 
 Textures with grain, then trees, then something behind the glass, each on a presentation page,
