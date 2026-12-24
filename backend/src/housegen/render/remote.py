@@ -17,7 +17,7 @@ import httpx
 
 from housegen.core.config import get_settings
 from housegen.core.exceptions import RenderError
-from housegen.render.renderer import Renderer, RenderResult, write_replacing
+from housegen.render.renderer import Renderer, RenderResult, draws_in_software, write_replacing
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +122,8 @@ class RemoteRenderer:
                 "gl": data.get("gl"),
             },
         )
+        if draws_in_software(data.get("gl")):
+            logger.warning("render.remote.software", extra={"gl": data.get("gl")})
         return result
 
     async def close(self) -> None:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -224,3 +225,23 @@ async def test_more_views_than_one_call_takes_go_in_batches(
     assert local.calls == []
     assert len(res.errors) == 2  # each call's findings kept
     await client.close()
+
+
+@pytest.mark.parametrize(
+    ("gl", "warned"),
+    [
+        ("ANGLE (NVIDIA Corporation, NVIDIA L4/PCIe/SSE2, OpenGL ES 3.2)", False),
+        ("ANGLE (Mesa/X.org, llvmpipe (LLVM 15.0.6 256 bits), OpenGL ES 3.2)", True),
+    ],
+)
+async def test_a_service_that_draws_in_software_is_logged(
+    remote_setup: FakeBrowserRenderer,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    gl: str,
+    warned: bool,
+) -> None:
+    remote_setup.gl = gl
+    with caplog.at_level(logging.WARNING):
+        await client_to_service().render("http://app/s/index.html", ["south-photo"], tmp_path)
+    assert ("render.remote.software" in caplog.messages) is warned

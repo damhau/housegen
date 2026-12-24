@@ -14,7 +14,7 @@ backend/   FastAPI + SQLite + Playwright (uv, Python 3.12). Domain-first: src/ho
              tools.py (tool specs + handlers), workspace.py (sandboxed src/ + read-only kit/), progress.py (live events)
   llm/       provider-agnostic layer: types.py (Message/Part/ToolSpec), anthropic_provider.py, openai_provider.py
   render/    renderer.py (headless Chromium, shadow map reused across views), service.py (the same renderer as an
-             HTTP service for a GPU box, deploy/modal_render.py), remote.py (its client + the local/remote dispatcher)
+             HTTP service for a GPU box, deploy/cloudrun_render.sh), remote.py (its client + the local/remote dispatcher)
   jobs/      in-process job runner + SSE fan-out (persisted events vs transient progress events)
   projects/  models, crud, router, storage (data/projects/<id>/{plans/<k>,photos,scene,versions,jobs}), migrations (one-off, at startup),
              access (who sees a project: its organisation, the tokens, #105), files (the /scenes mount behind it),
@@ -33,7 +33,7 @@ photo/     listing photos on Modal: export.py (scene page → GLB, Python 3.11 +
            pipeline ported from spikes/archviz: main.py import|rooms|outside|shoot, `prepare` = the first three). Not
            part of the backend's gates; it runs with bpy==5.0.1 (Python 3.11 only). Changes under photo/ need
            `uvx modal deploy deploy/modal_photo.py`.
-deploy/    k8s.yaml, modal_render.py (GPU render service), modal_photo.py (listing photo service), modal_sheet.py
+deploy/    k8s.yaml, cloudrun_render.sh (GPU render service on Cloud Run), modal_render.py (the same on Modal, software drawing since Dec 2026), modal_photo.py (listing photo service), modal_sheet.py
            (render checks of this checkout on an RTX PRO 6000). Root Dockerfile =
            single image, GHCR workflow on v* tags.
 ```
@@ -102,7 +102,7 @@ cd frontend && npm run api:gen
 # (a visual check; see "Visual checks" below when it cannot run here). For look changes, side by side on a real project:
 cd backend  && uv run python scripts/look_sheet.py --scene data/projects/<id>/versions/<n> --look quality=high --look look=presentation --out /tmp/sheet.png
 # no Chromium here? --scene-url https://housegen-dev…/scenes/<id>/versions/<n>/index.html with RENDER_SERVICE_URL + RENDER_SERVICE_TOKEN
-# in the environment renders it on the GPU render service (deploy/modal_render.py), ultra included, in seconds.
+# in the environment renders it on the GPU render service (deploy/cloudrun_render.sh), ultra included, in seconds.
 # Render checks run on Modal, not on the owner's PC (owner, 2026-11-14): this checkout's kit, backend and scripts on
 # an RTX PRO 6000, a scene directory uploaded ({scene}, {out} are filled in), 14 rooms in about 25 s:
 uvx modal run deploy/modal_sheet.py --scene <dir with index.html + src/> --out /tmp/sheet \

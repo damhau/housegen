@@ -136,7 +136,7 @@ class Settings(BaseSettings):
     # The renderer logs what it got at browser start (render.browser.started gl=…).
     RENDER_ANGLE: Literal["swiftshader", "gl-egl", "gl", "vulkan"] = "swiftshader"
 
-    # remote render service (housegen.render.service on a GPU box, e.g. deploy/modal_render.py).
+    # remote render service (housegen.render.service on a GPU box, e.g. deploy/cloudrun_render.sh).
     # Empty = render in this process. The service loads the scene from RENDER_BASE_URL, which
     # must then be reachable from there (the public URL of this app).
     RENDER_SERVICE_URL: str = ""

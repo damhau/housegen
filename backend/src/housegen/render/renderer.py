@@ -71,6 +71,13 @@ _ANGLE_ARGS: dict[str, list[str]] = {
     "vulkan": ["--use-angle=vulkan", "--enable-features=Vulkan", "--enable-gpu-rasterization"],
 }
 
+_SOFTWARE_GL = ("swiftshader", "llvmpipe", "softpipe", "no webgl")
+
+
+def draws_in_software(gl: str | None) -> bool:
+    return any(name in (gl or "").lower() for name in _SOFTWARE_GL)
+
+
 # what a page reports for its WebGL renderer (WEBGL_debug_renderer_info)
 _GL_PROBE = """() => {
   const gl = document.createElement("canvas").getContext("webgl2");
@@ -161,6 +168,10 @@ class Renderer:
             "render.browser.started",
             extra={"channel": s.BROWSER_CHANNEL, "angle": s.RENDER_ANGLE, "gl": self.gl},
         )
+        if s.RENDER_ANGLE != "swiftshader" and draws_in_software(self.gl):
+            logger.warning(
+                "render.browser.software", extra={"angle": s.RENDER_ANGLE, "gl": self.gl}
+            )
         return self._browser
 
     @staticmethod

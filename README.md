@@ -41,7 +41,7 @@ backend/     FastAPI + SQLite + Playwright   (uv)
 frontend/    Vite + React 19 + TS + Tailwind v4 + shadcn-style UI + TanStack Router/Query (orval client)
 kit/         housekit: runtime.js (scene boot, views, headless hooks) + house.js (parametric components) + template/
 photo/       listing photos: export.py (scene page → GLB) + blender/ (the Cycles pipeline, Python 3.11 + bpy, on Modal)
-deploy/      k8s.yaml, modal_render.py (GPU render service), modal_photo.py (listing photo service)
+deploy/      k8s.yaml, cloudrun_render.sh (GPU render service), modal_render.py (the same on Modal), modal_photo.py (listing photo service)
 ```
 
 ## Run
@@ -104,10 +104,11 @@ Rendering is half the wall clock of a build: the pod draws WebGL in software (Sw
 45 s per `render_views` call. `housegen.render.service` is the same renderer behind one HTTP endpoint,
 to run from the same image on a machine with a GPU; the app sends every render there when
 `RENDER_SERVICE_URL` is set and falls back to the local browser when the service cannot be reached.
-`deploy/modal_render.py` deploys it on Modal (a T4 that scales to zero, per-second billing: cents per
-build); its docstring is the runbook. The service loads scenes from the app's `RENDER_BASE_URL`, which
+`deploy/cloudrun_render.sh` deploys it on Google Cloud Run (an L4 that scales to zero, billed per second: about
+$1 an hour while it runs); its header is the runbook. `deploy/modal_render.py` does the same on Modal, where the
+Starter and Team plans no longer give the graphics driver: a browser there draws in software. The service loads scenes from the app's `RENDER_BASE_URL`, which
 must then be the app's public URL. `GET /health` on the service reports the WebGL renderer string:
-`ANGLE (NVIDIA, …` means the GPU draws, `SwiftShader` means it does not.
+`ANGLE (NVIDIA, …` means the GPU draws, `SwiftShader` or `llvmpipe` means it does not; the app then logs `render.remote.software`.
 
 ### Listing photos (optional)
 
