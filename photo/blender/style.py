@@ -34,6 +34,7 @@ from mathutils import Matrix, Vector
 import catalogue
 import objlib
 import stage
+import still
 
 H = None  # photo.py's module, set by photo.main
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -504,7 +505,11 @@ def table_glass(pieces, lo, hi):
         t = g.matrix_world.translation
         if "glass" not in H.name(g) or not (lo.x <= t.x <= hi.x and lo.y <= t.y <= hi.y):
             continue
-        glass = glass or H.clear_glass(name="archviz-glass-table")
+        # thin, not refracting: a glass's foot on the table traps the light and renders black
+        glass = glass or still.clear_glass_material("archviz-glass-table", tint=(0.99, 0.99, 0.99))
+        if not g.get("lifted"):
+            g["lifted"] = True  # its foot lies in the table top's own plane (overlaps.py)
+            g.matrix_world = Matrix.Translation((0.0, 0.0, 0.001)) @ g.matrix_world
         for c in [g, *g.children_recursive]:
             for sl in c.material_slots if c.type == "MESH" else []:
                 if sl.material is not None and sl.material.name.startswith("glass"):

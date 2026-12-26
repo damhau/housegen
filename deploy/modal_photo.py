@@ -197,6 +197,8 @@ def export(scene_url: str, key: str) -> dict:
     p = subprocess.run([sys.executable, f"{CODE}/export.py", scene_url, str(tmp)], capture_output=True, text=True, check=False)
     if p.returncode:
         raise RuntimeError(f"export failed: {p.stderr[-2000:]}")
+    if p.stderr:
+        print(p.stderr[-2000:])
     exported = json.loads(p.stdout.strip().splitlines()[-1])
     out = Path(DATA, "cache", key, "export")
     out.mkdir(parents=True, exist_ok=True)

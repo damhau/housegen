@@ -40,6 +40,7 @@ import balance  # noqa: E402
 import catalogue  # noqa: E402
 import dress  # noqa: E402
 import objlib  # noqa: E402
+import overlaps  # noqa: E402
 import paths  # noqa: E402
 import stage  # noqa: E402
 import staging
@@ -2619,6 +2620,8 @@ def run(blend, rooms, cam_spec, out, width=1920, height=1080, samples=256, sun=N
     kind, devices = use_gpu()
     device = f"{kind}: {', '.join(devices)}"
     scene = bpy.context.scene
+    t = time.time()
+    log(f"overlaps: {overlaps.separate(scene)} faces moved ({time.time() - t:.1f} s)")
     catalogue.init(scene)
     colours = export_colours(scene)
     still.base(scene)

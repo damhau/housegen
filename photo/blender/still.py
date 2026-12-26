@@ -133,13 +133,13 @@ def outside(scene):
     nt.links.new(mix.outputs[0], nt.nodes["Background"].inputs[0])
 
 
-def clear_glass_material():
-    m = bpy.data.materials.new("archviz-glass")
+def clear_glass_material(name="archviz-glass", tint=(0.93, 0.955, 0.95)):  # float glass's faint green
+    m = bpy.data.materials.new(name)
     nt = m.node_tree
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     clear = nt.nodes.new("ShaderNodeBsdfTransparent")
-    clear.inputs[0].default_value = (0.93, 0.955, 0.95, 1)  # float glass's faint green
+    clear.inputs[0].default_value = (*tint, 1)
     gloss = nt.nodes.new("ShaderNodeBsdfGlossy")
     gloss.inputs["Roughness"].default_value = 0.0
     # a thin pane reflects the same from both sides (a Fresnel node turns total-internal from inside and
