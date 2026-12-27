@@ -12,7 +12,7 @@ from housegen.agent.critic import Critique, Verification
 from housegen.agent.intake import Intake
 from housegen.listing.pick import ExteriorChoice, ViewChoice
 from housegen.llm.anthropic_provider import AnthropicProvider, _content_blocks, _message_blocks
-from housegen.llm.openai_provider import _to_input_items
+from housegen.llm.openai_provider import OpenAIProvider, _to_input_items
 from housegen.llm.types import (
     ImagePart,
     Message,
@@ -253,3 +253,56 @@ async def test_anthropic_response_schemas_close_every_object(model: type[BaseMod
     objects = _objects(schema)
     assert objects
     assert all(o["additionalProperties"] is False for o in objects)
+
+
+class _Stream:
+    """The SDK's stream of a response that ends at once, with `usage`."""
+
+    def __init__(self, usage: Any) -> None:
+        self.usage = usage
+
+    async def __aenter__(self) -> _Stream:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    def __aiter__(self) -> _Stream:
+        return self
+
+    async def __anext__(self) -> Any:
+        raise StopAsyncIteration
+
+    async def get_final_response(self) -> Any:
+        return SimpleNamespace(
+            status="completed",
+            output=[],
+            usage=self.usage,
+            model="gpt-6.3-astra",
+            incomplete_details=None,
+        )
+
+
+async def test_openai_sends_the_system_prompt_inside_the_cached_prefix() -> None:
+    sent: dict[str, Any] = {}
+
+    def stream(**kwargs: Any) -> _Stream:
+        sent.update(kwargs)
+        return _Stream(
+            SimpleNamespace(
+                input_tokens=1000,
+                output_tokens=10,
+                input_tokens_details=SimpleNamespace(cached_tokens=700, cache_write_tokens=200),
+                output_tokens_details=SimpleNamespace(reasoning_tokens=5),
+            )
+        )
+
+    provider = OpenAIProvider("k", None, 10)
+    provider._client = SimpleNamespace(responses=SimpleNamespace(stream=stream))  # type: ignore[assignment]
+    out = await provider.complete(
+        model="gpt-6.3-astra", system="You build houses.", messages=[Message.user("build it")]
+    )
+    assert "instructions" not in sent
+    assert sent["input"][0] == {"role": "developer", "content": "You build houses."}
+    assert [i["role"] for i in sent["input"]] == ["developer", "user"]
+    assert (out.usage.cache_read_tokens, out.usage.cache_write_tokens) == (700, 200)

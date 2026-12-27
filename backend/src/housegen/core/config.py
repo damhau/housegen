@@ -66,6 +66,9 @@ class Settings(BaseSettings):
             "claude-opus-5-5": {"input": 4.0, "cached": 0.2, "output": 20.0, "cache_write": 8.0},
             "claude-opus-5": {"input": 5.0, "cached": 0.5, "output": 25.0, "cache_write": 10.0},
             "claude-sonnet-5-5": {"input": 2.0, "cached": 0.1, "output": 10.0, "cache_write": 4.0},
+            # OpenAI list price (developers.openai.com/api/docs/models/gpt-6.3-astra, 2026-12-27),
+            # the cache written for 30 minutes
+            "gpt-6.3-astra": {"input": 8.0, "cached": 0.4, "output": 40.0, "cache_write": 10.0},
             # OpenAI list price (developers.openai.com/api/docs/pricing, 2026-09-07):
             # $10 / $1 cached / $50 per MTok
             "gpt-6-astra": {"input": 10.0, "cached": 1.0, "output": 50.0},

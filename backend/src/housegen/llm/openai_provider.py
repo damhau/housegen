@@ -179,8 +179,9 @@ class OpenAIProvider:
         reasoning_effort = "xhigh" if effort == "max" else (effort or "high")
         kwargs: dict[str, Any] = {
             "model": model,
-            "instructions": system,
-            "input": _to_input_items(messages),
+            # not `instructions`: since GPT-6.2 those are appended after the input, out of the cached
+            # prefix, and billed at the full input price on every turn
+            "input": [{"role": "developer", "content": system}, *_to_input_items(messages)],
             "max_output_tokens": max_tokens,
             # summary: "auto" streams short reasoning summaries → shown live in the UI
             "reasoning": {"effort": reasoning_effort, "summary": "auto"},
@@ -305,15 +306,18 @@ class OpenAIProvider:
 
         u = resp.usage
         cached = 0
+        cache_write = 0
         reasoning = 0
         if u is not None and u.input_tokens_details is not None:
             cached = u.input_tokens_details.cached_tokens or 0
+            cache_write = getattr(u.input_tokens_details, "cache_write_tokens", 0) or 0
         if u is not None and getattr(u, "output_tokens_details", None) is not None:
             reasoning = getattr(u.output_tokens_details, "reasoning_tokens", 0) or 0
         usage = Usage(
             input_tokens=u.input_tokens if u else 0,
             output_tokens=u.output_tokens if u else 0,
             cache_read_tokens=cached,
+            cache_write_tokens=cache_write,
             reasoning_tokens=reasoning,
         )
         duration_ms = int((time.perf_counter() - started) * 1000)
@@ -329,6 +333,7 @@ class OpenAIProvider:
                 "in": usage.input_tokens,
                 "out": usage.output_tokens,
                 "cached": usage.cache_read_tokens,
+                "cache_write": usage.cache_write_tokens,
                 "reasoning": usage.reasoning_tokens,
                 "duration_ms": duration_ms,
                 "thinking_ms": thinking_ms,

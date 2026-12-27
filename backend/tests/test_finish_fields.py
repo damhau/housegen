@@ -97,6 +97,23 @@ def test_run_summary_totals_and_cost(monkeypatch) -> None:  # type: ignore[no-un
     assert Settings().price_for("claude-opus-5-5") != Settings().price_for("claude-opus-5")
 
 
+def test_astra_6_3_is_priced_as_itself() -> None:
+    from housegen.agent.metrics import TurnMetric
+    from housegen.core.config import Settings
+
+    turn = TurnMetric(
+        step=1,
+        role="builder",
+        model="gpt-6.3-astra",
+        input_tokens=100_000,
+        cached_tokens=70_000,
+        cache_write_tokens=20_000,
+        output_tokens=1_000,
+    )
+    # 10k @8 + 70k @0.40 + 20k @10 + 1k @40
+    assert turn.cost_usd(Settings()) == pytest.approx(0.348)
+
+
 def test_finish_questions_carry_what_was_assumed_and_the_options() -> None:
     """#35: the owner answers a question with one click on an option."""
     from housegen.agent.builder import question_list
