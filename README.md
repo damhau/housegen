@@ -410,6 +410,7 @@ returns the defaults a project without settings runs with.
 | `PLAN_DPI` | `150` | rasterisation of the sheets (dimension strings on a 1:100 sheet stay legible; `inspect_image` zooms at 300 dpi) |
 | `BROWSER_CHANNEL` | `chrome` | `chrome`, `msedge`, or empty for Playwright's Chromium |
 | `RENDER_ANGLE` | `swiftshader` | WebGL backend: `swiftshader` (software), `gl-egl` or `vulkan` (an NVIDIA GPU) |
+| `RENDER_KEEP_PAGES`, `RENDER_KEEP_S` | `1`, `300` | scene pages a renderer keeps open after a render, and for how many seconds: a render of the same files draws on the open page instead of loading the house again (`reused` in `render.done`). Each open page holds a whole house in memory; `0` turns it off. The Cloud Run render service keeps 3 |
 | `RENDER_SERVICE_URL`, `RENDER_SERVICE_TOKEN` | | render on the GPU service instead of in-process (see above); `RENDER_SERVICE_FALLBACK=false` fails the render instead of drawing locally when it is unreachable. The services send the token back to read the scene pages (see "Sign-in and organisations") |
 | `PHOTO_SERVICE_URL`, `PHOTO_SERVICE_TOKEN` | next to the render service | the listing photo service (see above); empty = `RENDER_SERVICE_URL` with `housegen-photo-web`, `RENDER_SERVICE_TOKEN` |
 | `LISTING_WIDTH`, `LISTING_HEIGHT`, `LISTING_SAMPLES` | `3840`, `2160`, `512` | a listing photo's size and Cycles samples |

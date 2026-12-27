@@ -139,6 +139,12 @@ class Settings(BaseSettings):
     # The renderer logs what it got at browser start (render.browser.started gl=…).
     RENDER_ANGLE: Literal["swiftshader", "gl-egl", "gl", "vulkan"] = "swiftshader"
 
+    # Scene pages kept open after a render, for the next one of the same files (#72): loading a
+    # furnished house is 15-40 s of a call, a view of an open one under a second. Each holds a
+    # whole house in memory; a page nothing asked for in RENDER_KEEP_S is closed. 0 = never kept.
+    RENDER_KEEP_PAGES: int = 1
+    RENDER_KEEP_S: float = 300.0
+
     # remote render service (housegen.render.service on a GPU box, e.g. deploy/cloudrun_render.sh).
     # Empty = render in this process. The service loads the scene from RENDER_BASE_URL, which
     # must then be reachable from there (the public URL of this app).

@@ -228,7 +228,7 @@ async def test_a_modification_of_a_house_with_interiors_knows_the_interior_kit(
 
     # every page drawn with the renderer that has the interior modules; the version's pictures
     # were reused as "before" (no render of the standard views at the start)
-    assert all(url.endswith(f"?kit={kit}") for url, _ in renderer.calls)
+    assert all(f"?kit={kit}&rev=" in url for url, _ in renderer.calls)
     standard = set(standard_views(False))
     first_full = next(i for i, (_, v) in enumerate(renderer.calls) if standard <= set(v))
     builder_render = next(i for i, (_, v) in enumerate(renderer.calls) if v == ["room-4"])
@@ -261,7 +261,7 @@ async def test_an_exterior_modification_keeps_the_exterior_path(
     assert "check_plan" not in {t.name for t in tools}
     assert "## The rooms" not in messages[0].text
     pinned = pinned_kit()
-    assert all(url.endswith(f"?kit={pinned}") for url, _ in renderer.calls)
+    assert all(f"?kit={pinned}&rev=" in url for url, _ in renderer.calls)
     # the version was drawn with another renderer: "before" is rendered again
     assert set(standard_views(False)) <= set(renderer.calls[0][1])
     async with session_factory()() as s:

@@ -14,6 +14,7 @@ to plans/1/ once at startup so there is a single layout.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import shutil
 from dataclasses import dataclass
@@ -210,6 +211,18 @@ class ProjectStorage:
         for p in sorted((base / "src").rglob("*.js")):
             out[str(p.relative_to(base))] = p.read_text(encoding="utf-8")
         return out
+
+    def scene_revision(self, version: int | None = None) -> str:
+        """A fingerprint of what a scene page loads from the project: equal for a version and a
+        working copy with the same files."""
+        base = self.scene_dir if version is None else self.versions_dir / str(version)
+        digest = hashlib.sha256(self.project_id.encode())
+        for p in [base / "index.html", *sorted((base / "src").rglob("*"))]:
+            if p.is_file():
+                data = p.read_bytes()
+                digest.update(f"\0{p.relative_to(base).as_posix()}\0{len(data)}\0".encode())
+                digest.update(data)
+        return digest.hexdigest()[:20]
 
     @staticmethod
     def standard_views() -> list[str]:

@@ -65,7 +65,7 @@ from housegen.projects.schemas import questions_of, standard_views
 from housegen.projects.storage import PlanSheet, ProjectStorage
 from housegen.projects.style import DEFAULT_STYLE, read_style, write_style
 from housegen.render import renderer
-from housegen.render.kits import kit_dir, kit_with, pinned_kit
+from housegen.render.kits import DEV, kit_dir, kit_with, pinned_kit
 from housegen.render.renderer import write_replacing
 
 logger = logging.getLogger(__name__)
@@ -113,6 +113,14 @@ class _Inputs:
         return "elevation drawings" if self.elevations else None
 
 
+def _page_url(storage: ProjectStorage, kit: str, version: int | None = None) -> str:
+    """The scene page a render loads: the working copy's, or a version's. Its `rev` lets the
+    renderer draw on a page it left open (#72); the kit's own working copy can change under a
+    page without the project's files saying so, so it gets none."""
+    url = f"{get_settings().render_base_url}{storage.scene_url(version)}?kit={kit}"
+    return url if kit == DEV else f"{url}&rev={storage.scene_revision(version)}"
+
+
 class _Run:
     """Shared plumbing for one job."""
 
@@ -134,7 +142,6 @@ class _Run:
         self.workspace = Workspace(
             self.storage.scene_dir, readonly={"kit": kit_dir(self.kit, self.settings)}
         )
-        self.scene_url = f"{self.settings.render_base_url}{self.storage.scene_url()}?kit={self.kit}"
         self.renders_dir = self.storage.scene_dir / "renders"
         self.last_run: BuilderRun | None = (
             None  # the most recent builder pass (suggestions, questions)
@@ -153,8 +160,16 @@ class _Run:
         self.metrics = RunMetrics(self.settings)  # time and tokens per turn (#13)
         self.views = standard_views(True)  # what every saved version is rendered from
         self.tools = BuilderTools(
-            self.workspace, renderer, self.scene_url, self.renders_dir, on_render=self._on_render
+            self.workspace,
+            renderer,
+            lambda: self.scene_url,
+            self.renders_dir,
+            on_render=self._on_render,
         )
+
+    @property
+    def scene_url(self) -> str:
+        return _page_url(self.storage, self.kit)
 
     @classmethod
     async def create(cls, ctx: JobContext, kit: str | None = None) -> _Run:
@@ -303,7 +318,7 @@ class _Run:
     async def scene_report(self) -> dict[str, Any] | None:
         """What the runtime reports about the working copy (its rooms, its storeys' plan views),
         from a picture-less load."""
-        res = await renderer.render(self.scene_url, [], self.renders_dir, quality="low")
+        res = await renderer.render(self.scene_url, [], self.renders_dir, quality="high")
         return res.report
 
     def unchanged_since(self, version: int) -> bool:
@@ -377,8 +392,12 @@ class _Run:
         """A builder pass followed by the version render. When the render produces no image at
         any quality, the builder hears why and gets one more pass before the version is saved
         (an empty version would otherwise go to the critic as a 0/100 placeholder)."""
-        system = system or self.system
         summary = await self.build(messages, system)
+        return await self.render_or_fix(messages, summary, system)
+
+    async def render_or_fix(
+        self, messages: list[Message], summary: str, system: str | None = None
+    ) -> tuple[str, dict[str, Path]]:
         renders = await self.render_standard()
         if not renders:
             await self.ctx.emit(
@@ -391,17 +410,21 @@ class _Run:
             renders = await self.render_standard()
         return summary, renders
 
-    async def snapshot(
-        self, kind: str, label: str, summary: str, score: int | None, renders: dict[str, Path]
-    ) -> int:
-        n = self.storage.next_version_number()
-        dst = self.storage.snapshot(n, kit=self.kit)
+    def keep_pictures(self, version: int, renders: dict[str, Path]) -> None:
+        dst = self.storage.versions_dir / str(version)
         for view, p in renders.items():
             shutil.copy2(p, dst / "renders" / f"{view}.jpg")
         if renders and self.last_report is not None:
             # the rooms and storeys the runtime reported for these pictures, kept with the version
             # so the next job knows them without loading the scene (a heavy interior: 15-30 s)
             _write_report(dst, self.last_report)
+
+    async def snapshot(
+        self, kind: str, label: str, summary: str, score: int | None, renders: dict[str, Path]
+    ) -> int:
+        n = self.storage.next_version_number()
+        self.storage.snapshot(n, kit=self.kit)
+        self.keep_pictures(n, renders)
         last = self.last_run
         async with session_factory()() as session, session.begin():
             await crud.add_version(
@@ -983,9 +1006,22 @@ def _modify_message(
 async def _modify_apply(
     run: _Run, inp: _Inputs, request: str, messages: list[Message], before: dict[str, Path]
 ) -> None:
+    """The owner has the new version as soon as the builder's last check of it was clean; its
+    pictures and the verification follow."""
     await run.ctx.emit("phase", name="builder", message="Applying the modification")
-    summary, after = await run.build_and_render(messages)
-    version = await run.snapshot("modification", request[:80], summary, None, after)
+    summary = await run.build(messages)
+    version: int | None = None
+    if run.tools.last_check_ok:
+        version = await run.snapshot("modification", request[:80], summary, None, {})
+        await run.ctx.emit(
+            "phase", name="render", message=f"Version {version} is saved: drawing its pictures"
+        )
+    edits = run.tools.edits
+    summary, after = await run.render_or_fix(messages, summary)
+    if version is None or run.tools.edits != edits:
+        version = await run.snapshot("modification", request[:80], summary, None, after)
+    else:
+        run.keep_pictures(version, after)
     await _modify_verify(run, inp, request, messages, before, after, version, summary)
 
 
@@ -1051,8 +1087,7 @@ async def _room_pictures(
     after.update(res.images)
     missing = [v for v in names if v not in before]
     if missing and run.base_version:
-        page = run.storage.scene_url(run.base_version)
-        url = f"{run.settings.render_base_url}{page}?kit={run.kit}"
+        url = _page_url(run.storage, run.kit, run.base_version)
         res = await renderer.render(
             url, missing, run.storage.scene_dir / "renders_before", quality="high"
         )
@@ -1385,7 +1420,7 @@ async def interior(ctx: JobContext) -> None:
     summary = await run.build(messages, system=INTERIOR_SYSTEM)
     # the end-of-job gate (#70): rooms still off the areas printed on the plan get one bounded repair
     # round, with the list (and what the layout audit still flags), the way the critic's rounds work
-    probe = await renderer.render(run.scene_url, [], run.renders_dir, quality="low")
+    probe = await renderer.render(run.scene_url, [], run.renders_dir, quality="high")
     gaps = plan_gaps(probe.audit)
     if gaps:
         logger.info("interior.plan_gate", extra={"project_id": ctx.project_id, "rooms": len(gaps)})
@@ -1398,7 +1433,7 @@ async def interior(ctx: JobContext) -> None:
         summary = await run.build(
             messages, system=INTERIOR_SYSTEM, max_steps=min(run.rs.max_steps, PLAN_GATE_STEPS)
         )
-        probe = await renderer.render(run.scene_url, [], run.renders_dir, quality="low")
+        probe = await renderer.render(run.scene_url, [], run.renders_dir, quality="high")
     # the version pictures: the exterior views, the plan of each storey and the first rooms
     run.views = list(run.views) + _interior_views(probe.report)
     renders = await run.render_standard()
@@ -1672,7 +1707,7 @@ async def _version_pictures(run: _Run, n: int) -> None:
     """A version's pictures from every view, drawn from its own page (a later turn may already
     be editing the working copy), with the scene report kept next to them."""
     vdir = run.storage.versions_dir / str(n)
-    url = f"{run.settings.render_base_url}{run.storage.scene_url(n)}?kit={run.kit}"
+    url = _page_url(run.storage, run.kit, n)
     try:
         res = await renderer.render(url, list(run.views), vdir / "renders", quality="high")
         if res.report is not None:
@@ -1784,7 +1819,7 @@ async def restyle_to(session: Any, project_id: str, number: int, style: str) -> 
 async def _restyle_pictures(project_id: str, n: int, kit: str, views: list[str]) -> None:
     """The rooms' pictures of a restyled version, drawn from its own page."""
     st = ProjectStorage(project_id)
-    url = f"{get_settings().render_base_url}{st.scene_url(n)}?kit={kit}"
+    url = _page_url(st, kit, n)
     try:
         res = await renderer.render(url, views, st.versions_dir / str(n) / "renders", "high")
         logger.info(
@@ -2061,12 +2096,21 @@ async def _resume_modify(ctx: JobContext, job: Job, progress: _Progress) -> None
     await ctx.emit("phase", name="render", message="Rendering the scene as the restart left it")
     after = await run.render_standard()
     verdict = progress.last_verdict()
-    if progress.versions and (progress.last_phase == "critic" or progress.fixing):
+    pictures_missing = (
+        bool(progress.versions)
+        and progress.last_phase == "render"
+        and run.storage.scene_revision() == run.storage.scene_revision(progress.versions[-1])
+    )
+    if progress.versions and (
+        pictures_missing or progress.last_phase == "critic" or progress.fixing
+    ):
         # the version is saved: verify it again, or attach the verdict if it was persisted
         # ("fixing": a job from before 2026-09-13, interrupted in the fix pass that no longer
         # exists; its verdict goes on the version it inspected)
         version = progress.versions[-1]
         summary = progress.builder_summary
+        if pictures_missing:
+            run.keep_pictures(version, after)
         if verdict is not None:
             await _modify_after_verdict(run, verdict, version, summary)
         else:

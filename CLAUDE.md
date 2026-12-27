@@ -13,7 +13,8 @@ backend/   FastAPI + SQLite + Playwright (uv, Python 3.12). Domain-first: src/ho
              intake.py (plans only: sheet map + questions), pipeline.py (intake/generate/modify),
              tools.py (tool specs + handlers), workspace.py (sandboxed src/ + read-only kit/), progress.py (live events)
   llm/       provider-agnostic layer: types.py (Message/Part/ToolSpec), anthropic_provider.py, openai_provider.py
-  render/    renderer.py (headless Chromium, shadow map reused across views), service.py (the same renderer as an
+  render/    renderer.py (headless Chromium, shadow map reused across views; a page stays open for the next render of the
+             same files, `rev=` in its URL, #72), service.py (the same renderer as an
              HTTP service for a GPU box, deploy/cloudrun_render.sh), remote.py (its client + the local/remote dispatcher)
   jobs/      in-process job runner + SSE fan-out (persisted events vs transient progress events)
   projects/  models, crud, router, storage (data/projects/<id>/{plans/<k>,photos,scene,versions,jobs}), migrations (one-off, at startup),

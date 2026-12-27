@@ -124,18 +124,22 @@ function ProjectPage() {
   // does that): an answer leaves the scene, and the owner's view of it, alone (#35)
   const followedKind = useRef<string | null>(null)
   followedKind.current = followed?.kind ?? null
-  const refreshAll = () => {
+  // the version the job saved is on screen and nothing was written since: its end changes nothing there
+  const versionShown = useRef(false)
+  const refreshAll = (reload = followedKind.current !== "chat") => {
     void qc.invalidateQueries({ queryKey: getGetProjectQueryKey(projectId) })
     void qc.invalidateQueries({ queryKey: getListJobsQueryKey(projectId) })
     void qc.invalidateQueries({ queryKey: getChatHistoryQueryKey(projectId) })
     void qc.invalidateQueries({ queryKey: getListProjectsQueryKey() })
-    if (followedKind.current !== "chat") setReloadKey((k) => k + 1)
+    if (reload) setReloadKey((k) => k + 1)
   }
   const idle = activeJob === null
   const genEstimate = useRunEstimate(projectId, { kind: "generate" }, { query: { enabled: idle, staleTime: 60_000 } })
   const modEstimate = useRunEstimate(projectId, { kind: "modify" }, { query: { enabled: idle, staleTime: 60_000 } })
   const intEstimate = useRunEstimate(projectId, { kind: "interior" }, { query: { enabled: idle, staleTime: 60_000 } })
-  const { events, live, progress, liveText, liveThought, disconnectedSince } = useJobStream(projectId, followed?.id, refreshAll)
+  const { events, live, progress, liveText, liveThought, disconnectedSince } = useJobStream(projectId, followed?.id, () =>
+    refreshAll(followedKind.current !== "chat" && !versionShown.current),
+  )
   const elapsed = useElapsed(activeJob?.created_at ?? null)
   const reconnecting = useReconnecting(disconnectedSince, project.failureCount + jobs.failureCount)
 
@@ -151,16 +155,19 @@ function ProjectPage() {
   // the viewer follows the build: reload after every error-free render (never on a broken scene)
   // (only renders taken after the builder's first write count: before that the working copy is
   // still the kit's template box, which must never be shown as "the house")
-  const lastGoodRender = useMemo(() => {
+  // (nor those after a version: they are its pictures, and the version is already on screen)
+  const { lastGoodRender, edited } = useMemo(() => {
     let seq = 0
     let edited = false
     for (const e of events) {
       const p = e.payload as { errors?: unknown[]; tool?: string } | null
       if (e.type === "builder_step" && (p?.tool === "write_file" || p?.tool === "edit_file" || p?.tool === "apply_patch")) edited = true
+      if (e.type === "version") edited = false
       if (e.type === "render" && edited && Array.isArray(p?.errors) && p.errors.length === 0) seq = e.seq
     }
-    return seq
+    return { lastGoodRender: seq, edited }
   }, [events])
+  versionShown.current = versionEvents > 0 && !edited
   useEffect(() => {
     // a conversation's small change shows when its version lands (once, not after its check too)
     if (lastGoodRender > 0 && Boolean(activeJob) && activeJob?.kind !== "chat") setReloadKey((k) => k + 1)

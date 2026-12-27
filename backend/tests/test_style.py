@@ -200,7 +200,8 @@ async def test_a_restyle_saves_a_new_version_and_restore_brings_the_old_style_ba
     for task in list(pipeline._BACKGROUND):
         await task
     url, views = client.renderer.calls[-1]  # type: ignore[attr-defined]
-    assert url.endswith(f"/scenes/{pid}/versions/2/index.html?kit={STYLED}")
+    rev = st.scene_revision(2)
+    assert url.endswith(f"/scenes/{pid}/versions/2/index.html?kit={STYLED}&rev={rev}")
     assert sorted(views) == ["plan-section-1", "room-1"]
     renders = st.versions_dir / "2" / "renders"
     assert {p.stem for p in renders.glob("*.jpg")} == {

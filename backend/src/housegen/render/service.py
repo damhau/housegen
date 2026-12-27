@@ -56,6 +56,7 @@ class RenderOut(BaseModel):
     duration_ms: int
     gl: str | None  # the WebGL renderer that drew it
     report: dict[str, Any] | None = None  # window.__house.report: rooms, plan-section framings
+    reused: bool = False  # drawn on a page a previous call left open
 
 
 class HealthOut(BaseModel):
@@ -120,4 +121,5 @@ async def render(inp: RenderIn) -> RenderOut:
         report=res.report,
         duration_ms=res.duration_ms,
         gl=renderer.gl,
+        reused=res.reused,
     )

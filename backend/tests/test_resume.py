@@ -19,6 +19,7 @@ from housegen.core.db import session_factory
 from housegen.jobs.manager import JobManager
 from housegen.llm.types import Completion, Message, ToolCallPart, ToolSpec
 from housegen.projects import crud
+from housegen.projects.schemas import standard_views
 from housegen.projects.storage import ProjectStorage
 from housegen.render.renderer import RenderResult
 
@@ -403,6 +404,157 @@ async def test_a_modification_interrupted_after_a_write_continues_from_it(
     assert (ProjectStorage(pid).scene_dir / "src" / "roof.js").exists()
     events = await _events(job_id)
     assert any(p.get("message") == LEFT_AS_IS for _, t, p in events if t == "phase")
+
+
+RED = {"path": "src/roof.js", "content": "export const red = 1;\n"}
+
+
+def _red_roof() -> list[Any]:
+    return [
+        [ToolCallPart(id="1", name="write_file", input=RED)],
+        [ToolCallPart(id="2", name="check_scene", input={})],
+        [ToolCallPart(id="3", name="finish", input={"summary": "the roof is red"})],
+    ]
+
+
+class PicturesHang(FakeRenderer):
+    """Draws everything but the version's pictures (the first full set once `src/roof.js` exists)."""
+
+    def __init__(self, storage: ProjectStorage) -> None:
+        super().__init__()
+        self.storage = storage
+        self.reached = asyncio.Event()
+
+    async def render(self, scene_url: str, views: list[str], *a: Any, **k: Any) -> RenderResult:
+        if views and (self.storage.scene_dir / "src" / "roof.js").exists():
+            self.reached.set()
+            await asyncio.Event().wait()
+        return await super().render(scene_url, views, *a, **k)
+
+
+async def test_a_modification_is_saved_before_its_pictures_and_a_restart_adds_them(
+    env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid, job_id = await _project_with_job("modify", "make the roof red", version=True)
+    st = ProjectStorage(pid)
+    hanging = PicturesHang(st)
+    monkeypatch.setattr(pipeline, "renderer", hanging)
+    first = FakeProvider(_red_roof())
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: first)
+    manager = JobManager()
+    manager.submit(job_id, pid, pipeline.modify)
+    await asyncio.wait_for(hanging.reached.wait(), 10)
+
+    # the owner has version 2 while its pictures are still being drawn
+    async with session_factory()() as s:
+        assert (await crud.get_project(s, pid)).current_version == 2
+    assert (st.versions_dir / "2" / "src" / "roof.js").exists()
+    assert not list((st.versions_dir / "2" / "renders").glob("*.jpg"))
+    await manager.shutdown()
+
+    monkeypatch.setattr(pipeline, "renderer", FakeRenderer())
+    second = FakeProvider([])  # no builder turn is left to run
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: second)
+    await _resume_to_done(job_id)
+    assert len(second.calls) == 1  # the verification
+    drawn = {p.stem for p in (st.versions_dir / "2" / "renders").glob("*.jpg")}
+    assert set(standard_views(False)) <= drawn
+    async with session_factory()() as s:
+        project = await crud.get_project(s, pid)
+        assert [v.number for v in project.versions] == [1, 2]
+        assert next(v for v in project.versions if v.number == 2).critic_score == 92
+
+
+async def test_a_modification_saves_one_version_with_its_pictures(
+    env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid, job_id = await _project_with_job("modify", "make the roof red", version=True)
+    monkeypatch.setattr(pipeline, "renderer", FakeRenderer())
+    provider = FakeProvider(_red_roof())
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: provider)
+    manager = JobManager()
+    manager.submit(job_id, pid, pipeline.modify)
+    await _wait_for_job(job_id, "done")
+    events = await _events(job_id)
+    saved = next(i for i, (_, t, _) in enumerate(events) if t == "version")
+    assert any(t == "render" for _, t, _ in events[saved:])  # its pictures come after it
+    st = ProjectStorage(pid)
+    drawn = {p.stem for p in (st.versions_dir / "2" / "renders").glob("*.jpg")}
+    assert set(standard_views(False)) <= drawn
+    async with session_factory()() as s:
+        assert [v.number for v in (await crud.get_project(s, pid)).versions] == [1, 2]
+
+
+class PicturesFail(FakeRenderer):
+    """The builder's own checks pass; the version's pictures fail until `src/fixed.js` exists."""
+
+    def __init__(self, storage: ProjectStorage) -> None:
+        super().__init__()
+        self.storage = storage
+
+    async def render(self, scene_url: str, views: list[str], *a: Any, **k: Any) -> RenderResult:
+        src = self.storage.scene_dir / "src"
+        if views and (src / "roof.js").exists() and not (src / "fixed.js").exists():
+            return RenderResult(errors=["scene did not become ready"])
+        return await super().render(scene_url, views, *a, **k)
+
+
+async def test_a_modification_fixed_after_its_pictures_failed_is_a_version_of_its_own(
+    env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid, job_id = await _project_with_job("modify", "make the roof red", version=True)
+    st = ProjectStorage(pid)
+    monkeypatch.setattr(pipeline, "renderer", PicturesFail(st))
+    fix = {"path": "src/fixed.js", "content": "export const ok = 1;\n"}
+    provider = FakeProvider(
+        [
+            *_red_roof(),
+            [ToolCallPart(id="4", name="write_file", input=fix)],
+            [ToolCallPart(id="5", name="check_scene", input={})],
+            [ToolCallPart(id="6", name="finish", input={"summary": "fixed"})],
+        ]
+    )
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: provider)
+    manager = JobManager()
+    manager.submit(job_id, pid, pipeline.modify)
+    await _wait_for_job(job_id, "done")
+    assert not (st.versions_dir / "2" / "src" / "fixed.js").exists()
+    assert (st.versions_dir / "3" / "src" / "fixed.js").exists()
+    assert list((st.versions_dir / "3" / "renders").glob("*.jpg"))
+    async with session_factory()() as s:
+        project = await crud.get_project(s, pid)
+        assert project.current_version == 3
+        assert next(v for v in project.versions if v.number == 3).critic_score == 92
+
+
+async def test_a_fix_interrupted_twice_does_not_pass_for_the_version_it_fixes(
+    env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid, job_id = await _project_with_job("modify", "make the roof red", version=True)
+    st = ProjectStorage(pid)
+    monkeypatch.setattr(pipeline, "renderer", PicturesFail(st))
+    fix = {"path": "src/fixed.js", "content": "export const ok = 1;\n"}
+    first = FakeProvider(
+        [*_red_roof(), [ToolCallPart(id="4", name="write_file", input=fix)], "hang"]
+    )
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: first)
+    await _interrupt(job_id, pid, pipeline.modify, first, turns=5)
+    # a second restart, while the first resume was rendering the scene it found
+    async with session_factory()() as s, s.begin():
+        seq = (await _events(job_id))[-1][0] + 1
+        await crud.add_job_event(s, job_id, seq, "phase", {"name": "render", "message": "x"})
+
+    second = FakeProvider(
+        [
+            [ToolCallPart(id="a", name="check_scene", input={})],
+            [ToolCallPart(id="b", name="finish", input={"summary": "fixed"})],
+        ]
+    )
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: second)
+    await _resume_to_done(job_id)
+    assert not list((st.versions_dir / "2" / "renders").glob("*.jpg"))
+    assert (st.versions_dir / "3" / "src" / "fixed.js").exists()
+    assert list((st.versions_dir / "3" / "renders").glob("*.jpg"))
 
 
 async def test_a_chat_turn_interrupted_after_a_write_starts_again_from_the_version(

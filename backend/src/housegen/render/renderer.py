@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from PIL import Image
 from playwright.async_api import (
@@ -44,6 +44,7 @@ class RenderResult:
     # plans and the framing of each storey's plan-section view; None from an older kit
     report: dict[str, Any] | None = None
     duration_ms: int = 0
+    reused: bool = False  # drawn on a page a previous render left open
 
 
 class SceneRenderer(Protocol):
@@ -128,12 +129,65 @@ async def present_token(context: BrowserContext, url: str, token: str) -> None:
     )
 
 
+# the runtime's frame-time guard switched the post-processing off for the rest of the page's life
+_EFFECTS_OFF = "effects disabled"
+
+_CONTEXT_LOST = """() => {
+  const gl = document.getElementById("view")?.getContext("webgl2");
+  return !gl || gl.isContextLost();
+}"""
+
+
+@dataclass(frozen=True)
+class SceneKey:
+    """What a page shows, whatever its address: a saved version and the working copy it was saved
+    from have the same `rev` (`ProjectStorage.scene_revision`)."""
+
+    host: str
+    query: tuple[tuple[str, str], ...]
+    size: tuple[int, int]
+
+    @classmethod
+    def of(cls, scene_url: str, size: tuple[int, int]) -> SceneKey | None:
+        """None when the URL carries no `rev`: nothing says whether its files changed."""
+        parts = urlsplit(scene_url)
+        query = tuple(sorted(parse_qsl(parts.query)))
+        if not any(k == "rev" for k, _ in query):
+            return None
+        return cls(f"{parts.scheme}://{parts.netloc}", query, size)
+
+
+@dataclass
+class ScenePage:
+    """A loaded scene, and what was read from it once: neither changes with the view."""
+
+    page: Page
+    key: SceneKey | None
+    quality: str
+    camera: dict[str, float]
+    ready: bool = False
+    errors: list[str] = field(default_factory=list)
+    console: list[str] = field(default_factory=list)
+    audit: list[str] = field(default_factory=list)
+    report: dict[str, Any] | None = None
+
+    def serves(
+        self, key: SceneKey | None, views: list[str], quality: str, camera: dict[str, float]
+    ) -> bool:
+        if key is None or key != self.key:
+            return False
+        # the errors, the audit and the report are the scene's, at any quality and camera
+        return not views or (quality == self.quality and camera == self.camera)
+
+
 class Renderer:
     def __init__(self) -> None:
         self._pw: Playwright | None = None
         self._browser: Browser | None = None
         self._lock = asyncio.Lock()
         self._contexts: dict[tuple[int, int], BrowserContext] = {}
+        self._kept: list[ScenePage] = []  # least recently used first
+        self._expiry: asyncio.Task[None] | None = None
         # the WebGL renderer string of the browser ("ANGLE (Google, Vulkan 1.3.0 (SwiftShader…",
         # "ANGLE (NVIDIA, Tesla T4…"): the proof of which path draws. None until the browser runs.
         self.gl: str | None = None
@@ -141,6 +195,7 @@ class Renderer:
     async def _ensure_browser(self) -> Browser:
         if self._browser is not None and self._browser.is_connected():
             return self._browser
+        self._kept.clear()  # they went with the browser that is gone
         s = get_settings()
         if self._pw is None:
             self._pw = await async_playwright().start()
@@ -193,7 +248,7 @@ class Renderer:
         return self.gl or "unknown"
 
     @staticmethod
-    async def _wait_ready(page: Page, result: RenderResult, timeout_ms: int) -> None:
+    async def _wait_ready(page: Page, page_errors: list[str], timeout_ms: int) -> None:
         """Wait for window.__house.ready; raise at the timeout, or 3 s after an uncaught page error
         while the scene is not ready yet (a module that fails to resolve or to load never boots
         the runtime: waiting the whole timeout for it only wastes the builder's time)."""
@@ -207,7 +262,7 @@ class Renderer:
         grace: float | None = None
         try:
             while not ready.done():
-                if grace is None and any(e.startswith("pageerror:") for e in result.errors):
+                if grace is None and any(e.startswith("pageerror:") for e in page_errors):
                     grace = loop.time() + 3.0
                 if loop.time() > (grace if grace is not None else deadline):
                     raise TimeoutError("scene did not become ready after a page error")
@@ -252,6 +307,10 @@ class Renderer:
                 await context.close()
 
     async def close(self) -> None:
+        if self._expiry is not None:
+            self._expiry.cancel()
+            self._expiry = None
+        self._kept.clear()
         self._contexts.clear()
         if self._browser is not None:
             await self._browser.close()
@@ -275,78 +334,25 @@ class Renderer:
         """
         s = get_settings()
         out_dir.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240 — tiny local mkdir
-        result = RenderResult()
+        camera = camera or {}
         started = time.perf_counter()
         async with self._lock:
             browser = await self._ensure_browser()
-            context = await self._context(browser, s.RENDER_WIDTH, s.RENDER_HEIGHT)
-            await present_token(context, scene_url, s.page_token)
-            page = await context.new_page()
-            page.on("console", lambda m: _keep_console(result.console, m))
-            page.on("pageerror", lambda e: result.errors.append(f"pageerror: {e}"))
-            sep = "&" if "?" in scene_url else "?"
-            url = f"{scene_url}{sep}headless=1&quality={quality}&view={views[0] if views else 'southeast'}&w={s.RENDER_WIDTH}&h={s.RENDER_HEIGHT}&t={int(time.time())}"
-            for k, v in (camera or {}).items():
-                url += f"&{k}={v:g}"
             logger.info("render.start", extra={"url": scene_url, "views": views})
+            key = SceneKey.of(scene_url, (s.RENDER_WIDTH, s.RENDER_HEIGHT))
             try:
-                await page.goto(url, wait_until="load", timeout=s.RENDER_TIMEOUT_MS)
-                try:
-                    await self._wait_ready(page, result, s.RENDER_READY_TIMEOUT_MS)
-                except Exception:
-                    js_errors = await page.evaluate(
-                        "() => (window.__house && window.__house.errors) || []"
+                result = await self._draw_on_kept(key, views, out_dir, quality, camera)
+                if result is None:
+                    await self._make_room(s.RENDER_KEEP_PAGES)
+                    context = await self._context(browser, s.RENDER_WIDTH, s.RENDER_HEIGHT)
+                    result = await self._draw_on_new(
+                        context, key, scene_url, views, out_dir, quality, camera
                     )
-                    result.errors.append(
-                        "scene did not become ready (buildScene never resolved or crashed)"
-                    )
-                    result.errors.extend(str(e) for e in js_errors)
-                    return result
-                js_errors = await page.evaluate("() => window.__house.errors")
-                result.errors.extend(str(e) for e in js_errors)
-                try:
-                    found = await page.evaluate(
-                        "() => (window.__house.audit ? window.__house.audit() : [])"
-                    )
-                    result.audit = [str(x) for x in found][:20]
-                except Exception as exc:  # the audit must never break a render
-                    logger.warning("render.audit_failed", extra={"error": str(exc)[:200]})
-                try:
-                    rep = await page.evaluate(
-                        "() => (window.__house.report ? window.__house.report() : null)"
-                    )
-                    result.report = rep if isinstance(rep, dict) else None
-                except Exception as exc:  # nor the report
-                    logger.warning("render.report_failed", extra={"error": str(exc)[:200]})
-                for view in views:
-                    # one view that fails (a frame slower than the timeout) costs that view, not
-                    # the whole call: the others are kept and the failure is reported
-                    try:
-                        ok = await page.evaluate("(v) => window.__house.setView(v)", view)
-                        if not ok:
-                            continue
-                        await page.wait_for_timeout(80)
-                        png = await page.screenshot(type="png", timeout=SCREENSHOT_TIMEOUT_MS)
-                    except Exception as exc:
-                        result.errors.append(
-                            f"view '{view}' failed: {str(exc).splitlines()[0][:200]}"
-                        )
-                        logger.warning(
-                            "render.view_failed", extra={"view": view, "error": str(exc)[:200]}
-                        )
-                        continue
-                    result.images[view] = _to_jpeg(
-                        png, out_dir / f"{view}.jpg", s.RENDER_IMAGE_WIDTH, s.RENDER_JPEG_QUALITY
-                    )
-                js_errors = await page.evaluate("() => window.__house.errors")
-                for e in js_errors:
-                    if str(e) not in result.errors:
-                        result.errors.append(str(e))
             except Exception as exc:
                 logger.exception("render.failed", extra={"url": scene_url})
                 raise RenderError(f"render failed: {exc}") from exc
             finally:
-                await page.close()
+                self._expire_later(s.RENDER_KEEP_S)
         result.duration_ms = int((time.perf_counter() - started) * 1000)
         logger.info(
             "render.done",
@@ -355,8 +361,155 @@ class Renderer:
                 "errors": len(result.errors),
                 "audit": len(result.audit),
                 "duration_ms": result.duration_ms,
+                "reused": result.reused,
             },
         )
+        return result
+
+    async def _draw_on_new(
+        self,
+        context: BrowserContext,
+        key: SceneKey | None,
+        scene_url: str,
+        views: list[str],
+        out_dir: Path,
+        quality: str,
+        camera: dict[str, float],
+    ) -> RenderResult:
+        s = get_settings()
+        await present_token(context, scene_url, s.page_token)
+        scene = ScenePage(await context.new_page(), key, quality, camera)
+        keep = False
+        try:
+            await self._load(scene, scene_url, views[0] if views else "southeast")
+            result = await self._draw(scene, views, out_dir)
+            keep = key is not None and s.RENDER_KEEP_PAGES > 0 and self._sound(scene, result)
+        finally:
+            if keep:
+                self._kept.append(scene)
+            else:
+                await scene.page.close()
+        return result
+
+    async def _draw_on_kept(
+        self,
+        key: SceneKey | None,
+        views: list[str],
+        out_dir: Path,
+        quality: str,
+        camera: dict[str, float],
+    ) -> RenderResult | None:
+        """The views on a page left open for the same files; None when there is none, or when
+        anything went wrong on it (the caller then loads the scene again)."""
+        scene = next((p for p in self._kept if p.serves(key, views, quality, camera)), None)
+        if scene is None:
+            return None
+        self._kept.remove(scene)
+        result: RenderResult | None = None
+        try:
+            await scene.page.bring_to_front()
+            if not await scene.page.evaluate(_CONTEXT_LOST):
+                result = await self._draw(scene, views, out_dir)
+        except Exception as exc:
+            logger.warning("render.reuse_failed", extra={"error": str(exc)[:200]})
+        finally:
+            sound = result is not None and self._sound(scene, result)
+            if sound:
+                self._kept.append(scene)
+            else:
+                await self._close_page(scene)
+        if result is None or not sound:
+            return None
+        result.reused = True
+        return result
+
+    @staticmethod
+    def _sound(scene: ScenePage, result: RenderResult) -> bool:
+        """A page the next render can draw on and get what a fresh load would give."""
+        return (
+            scene.ready and not result.errors and not any(_EFFECTS_OFF in c for c in scene.console)
+        )
+
+    async def _make_room(self, limit: int) -> None:
+        """Close the pages used longest ago, so that `limit` are open with the one to come."""
+        while self._kept and len(self._kept) >= limit:
+            await self._close_page(self._kept.pop(0))
+
+    @staticmethod
+    async def _close_page(scene: ScenePage) -> None:
+        try:
+            await scene.page.close()
+        except Exception as exc:  # its browser is gone, and the page with it
+            logger.warning("render.close_failed", extra={"error": str(exc)[:200]})
+
+    def _expire_later(self, seconds: float) -> None:
+        if self._expiry is not None:
+            self._expiry.cancel()
+        self._expiry = asyncio.create_task(self._expire(seconds)) if self._kept else None
+
+    async def _expire(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+        async with self._lock:
+            await self._make_room(0)
+
+    async def _load(self, scene: ScenePage, scene_url: str, first_view: str) -> None:
+        """Open the scene and read what it reports; `scene.ready` stays false when it never boots."""
+        s = get_settings()
+        page = scene.page
+        page.on("console", lambda m: _keep_console(scene.console, m))
+        page.on("pageerror", lambda e: scene.errors.append(f"pageerror: {e}"))
+        sep = "&" if "?" in scene_url else "?"
+        url = f"{scene_url}{sep}headless=1&quality={scene.quality}&view={first_view}&w={s.RENDER_WIDTH}&h={s.RENDER_HEIGHT}&t={int(time.time())}"
+        for k, v in scene.camera.items():
+            url += f"&{k}={v:g}"
+        await page.goto(url, wait_until="load", timeout=s.RENDER_TIMEOUT_MS)
+        try:
+            await self._wait_ready(page, scene.errors, s.RENDER_READY_TIMEOUT_MS)
+        except Exception:
+            scene.errors.append("scene did not become ready (buildScene never resolved or crashed)")
+            return
+        scene.ready = True
+        try:
+            found = await page.evaluate(
+                "() => (window.__house.audit ? window.__house.audit() : [])"
+            )
+            scene.audit = [str(x) for x in found][:20]
+        except Exception as exc:  # the audit must never break a render
+            logger.warning("render.audit_failed", extra={"error": str(exc)[:200]})
+        try:
+            rep = await page.evaluate(
+                "() => (window.__house.report ? window.__house.report() : null)"
+            )
+            scene.report = rep if isinstance(rep, dict) else None
+        except Exception as exc:  # nor the report
+            logger.warning("render.report_failed", extra={"error": str(exc)[:200]})
+
+    @staticmethod
+    async def _draw(scene: ScenePage, views: list[str], out_dir: Path) -> RenderResult:
+        """The views of a loaded scene, with everything the page has reported so far."""
+        s = get_settings()
+        page = scene.page
+        result = RenderResult(audit=scene.audit, report=scene.report)
+        failed: list[str] = []
+        for view in views if scene.ready else []:
+            # one view that fails (a frame slower than the timeout) costs that view, not
+            # the whole call: the others are kept and the failure is reported
+            try:
+                ok = await page.evaluate("(v) => window.__house.setView(v)", view)
+                if not ok:
+                    continue
+                await page.wait_for_timeout(80)
+                png = await page.screenshot(type="png", timeout=SCREENSHOT_TIMEOUT_MS)
+            except Exception as exc:
+                failed.append(f"view '{view}' failed: {str(exc).splitlines()[0][:200]}")
+                logger.warning("render.view_failed", extra={"view": view, "error": str(exc)[:200]})
+                continue
+            result.images[view] = _to_jpeg(
+                png, out_dir / f"{view}.jpg", s.RENDER_IMAGE_WIDTH, s.RENDER_JPEG_QUALITY
+            )
+        js_errors = await page.evaluate("() => (window.__house && window.__house.errors) || []")
+        result.errors = list(dict.fromkeys([*scene.errors, *(str(e) for e in js_errors), *failed]))
+        result.console = list(scene.console)
         return result
 
 

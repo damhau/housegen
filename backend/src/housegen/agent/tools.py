@@ -12,7 +12,7 @@ from housegen.agent.workspace import Workspace, WorkspaceError
 from housegen.core.exceptions import RenderError
 from housegen.llm.types import ImagePart, TextPart, ToolSpec
 from housegen.projects.storage import PlanSheet
-from housegen.render.renderer import SceneRenderer
+from housegen.render.renderer import RenderResult, SceneRenderer
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +146,7 @@ TOOL_SPECS: list[ToolSpec] = [
                 "quality": {
                     "type": "string",
                     "enum": ["low", "medium", "high"],
-                    "description": "default: the run's in-loop quality (high on the GPU render service); low is the fastest check",
+                    "description": "leave it out: the scene stays loaded at the run's quality until your next edit, and another quality loads it again",
                 },
                 "eye_height": {
                     "type": "number",
@@ -577,7 +577,7 @@ class BuilderTools:
         self,
         workspace: Workspace,
         renderer: SceneRenderer,
-        scene_url: str,
+        scene_url: str | Callable[[], str],
         renders_dir: Path,
         on_render: Callable[[dict[str, Path], list[str]], Awaitable[None]] | None = None,
         images: ImageSources | None = None,
@@ -585,7 +585,7 @@ class BuilderTools:
         self.ws = workspace
         self.images = images or ImageSources()
         self.renderer = renderer
-        self.scene_url = scene_url
+        self._scene_url = scene_url
         self.renders_dir = renders_dir
         self.on_render = on_render
         self.last_render_errors: list[str] = []
@@ -617,6 +617,11 @@ class BuilderTools:
             "check_plan": self.check_plan,
             "measure": self.measure,
         }
+
+    @property
+    def scene_url(self) -> str:
+        """The page of the files as they are now: an edit gives it another address."""
+        return self._scene_url() if callable(self._scene_url) else self._scene_url
 
     async def call(self, name: str, args: dict[str, Any]) -> ToolOutput:
         handler = self.handlers.get(name)
@@ -769,7 +774,9 @@ class BuilderTools:
         if png is None:
             return [TextPart(text=f"no plan sheet {sheet_no}")], True
         view = f"plan-section-{storey}"
-        res = await self.renderer.render(self.scene_url, [view], self.renders_dir, quality="low")
+        res = await self.renderer.render(
+            self.scene_url, [view], self.renders_dir, quality=self.default_quality
+        )
         self.render_ms_total += res.duration_ms
         local = getattr(self.renderer, "local", None)
         if res.report is None and local is not None:
@@ -837,8 +844,14 @@ class BuilderTools:
             ),
         ], False
 
+    async def _load_scene(self) -> RenderResult:
+        """The scene without a picture, at the quality of the renders so that they share its page."""
+        return await self.renderer.render(
+            self.scene_url, [], self.renders_dir, quality=self.default_quality
+        )
+
     async def check_scene(self, _: dict[str, Any]) -> ToolOutput:
-        res = await self.renderer.render(self.scene_url, [], self.renders_dir, quality="low")
+        res = await self._load_scene()
         self.last_render_errors = res.errors
         self.render_ms_total += res.duration_ms
         self.last_check_ok = not res.errors
@@ -850,7 +863,7 @@ class BuilderTools:
         return out, False
 
     async def measure(self, a: dict[str, Any]) -> ToolOutput:
-        res = await self.renderer.render(self.scene_url, [], self.renders_dir, quality="low")
+        res = await self._load_scene()
         self.render_ms_total += res.duration_ms
         if res.errors:
             return [TextPart(text="The scene has errors:\n" + "\n".join(res.errors))], True

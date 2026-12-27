@@ -106,6 +106,7 @@ class RemoteRenderer:
             console=[str(c) for c in data.get("console", [])],
             audit=[str(a) for a in data.get("audit", [])],
             report=data.get("report") if isinstance(data.get("report"), dict) else None,
+            reused=bool(data.get("reused")),
         )
         for view, b64 in data.get("images", {}).items():
             result.images[str(view)] = write_replacing(
@@ -120,6 +121,7 @@ class RemoteRenderer:
                 "duration_ms": result.duration_ms,
                 "service_ms": data.get("duration_ms"),
                 "gl": data.get("gl"),
+                "reused": result.reused,
             },
         )
         if draws_in_software(data.get("gl")):

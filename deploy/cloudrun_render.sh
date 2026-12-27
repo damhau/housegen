@@ -51,5 +51,5 @@ gcloud run deploy "$SERVICE" --project "$PROJECT" --region "$REGION" \
   --gpu 1 --gpu-type nvidia-l4 --no-gpu-zonal-redundancy --cpu 4 --memory 16Gi --no-cpu-throttling \
   --min-instances 0 --max-instances 2 --concurrency 4 --timeout 600 --port 8000 --allow-unauthenticated \
   --service-account "$ACCOUNT" --set-secrets RENDER_SERVICE_TOKEN=render-token:latest \
-  --set-env-vars "RENDER_ANGLE=gl-egl,LD_LIBRARY_PATH=/usr/local/nvidia/lib64,__EGL_VENDOR_LIBRARY_FILENAMES=/tmp/nvidia-egl.json" \
+  --set-env-vars "RENDER_ANGLE=gl-egl,RENDER_KEEP_PAGES=3,LD_LIBRARY_PATH=/usr/local/nvidia/lib64,__EGL_VENDOR_LIBRARY_FILENAMES=/tmp/nvidia-egl.json" \
   --command /bin/sh --args "^@^-c@$START"

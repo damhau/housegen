@@ -44,6 +44,7 @@ class FakeBrowserRenderer:
             Image.new("RGB", (64, 40), (200, 100, 50)).save(p, "JPEG")
             res.images[v] = p
         res.duration_ms = 42
+        res.reused = len(self.calls) > 1
         return res
 
     async def probe(self) -> str:
@@ -91,6 +92,8 @@ async def test_round_trip(remote_setup: FakeBrowserRenderer, tmp_path: Path) -> 
     assert call["views"] == ["south-photo", "east-photo"]
     assert call["quality"] == "medium"
     assert call["camera"] == {"azimuth": 30.0}
+    assert not res.reused
+    assert (await client.render("http://app/scenes/p/scene/index.html", [], out)).reused
     await client.close()
 
 
