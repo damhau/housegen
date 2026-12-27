@@ -38,9 +38,9 @@
 //   ?lamps=day|all|off                             which fixtures are lit (lighting.js): by day the accents only (default)
 //   ?glass=alpha|half|full                         presentation glass (#147): see-through without transmission (default),
 //                                                  transmission at half resolution, or at full resolution (ultra's)
-//   ?adapt=0&adapt_mp=2.4                          presentation frames while the camera moves: at most this many
-//                                                  megapixels, stretched to the canvas (#147); adapt=0: always full
-//   ?ao_scale=0.5                                  the moving camera's ambient occlusion, a share of its frame's width
+//   ?adapt=1&adapt_mp=2.4                          presentation frames while the camera moves: at most this many
+//                                                  megapixels, stretched to the canvas (#147); default: always full
+//   ?ao_scale=0.5                                  the ambient occlusion, a share of the frame's width
 //   ?p_contrast=1.08&p_sat=1.06&p_vignette=0.28&p_meadow=0.78
 //                                                  the grade (contrast about mid grey, saturation, vignette) and
 //                                                  how much darker than the lawn the land beyond the plot is
@@ -98,12 +98,10 @@ const SAMPLES = Math.max(1, Math.min(256, Number(params.get("samples")) || (HEAD
 // transmissive glass draws the whole scene behind it a second time, every frame one is in view (#147):
 // presentation draws it see-through instead; ultra keeps it
 const GLASS = ULTRA ? "full" : ["alpha", "half", "full"].includes(params.get("glass")) ? params.get("glass") : PRESENTATION ? "alpha" : "full";
-// a moving camera's presentation frames at most `megapixels`, the full resolution once it has rested `settle` ms;
+// ?adapt=1: a moving camera's presentation frames at most `megapixels`, the full resolution once it has rested `settle` ms;
 // moving = turned in two drawn frames less than `sustain` ms apart (a jump to a view is not a move; a slow
 // machine's frames are still close enough)
-const ADAPT = { on: params.get("adapt") !== "0", megapixels: Number(params.get("adapt_mp")) || 2.4, settle: 300, sustain: 1000 };
-// the ambient occlusion of a moving camera's frames at half their width and height; at rest it is drawn at full
-// size, where a quarter of the samples showed as grain along every edge
+const ADAPT = { on: params.get("adapt") === "1", megapixels: Number(params.get("adapt_mp")) || 2.4, settle: 300, sustain: 1000 };
 const AO_SCALE = Math.max(0.25, Math.min(1, Number(params.get("ao_scale")) || 0.5));
 const CAMERA_FAR = PRESENTATION ? 2000 : 500; // presentation: the sky dome and the ground reach the horizon
 const DEFAULT_FOV = 42; // the elevated auto-framed views
@@ -520,7 +518,7 @@ export async function boot(buildScene) {
   // post-processing (final look): ambient occlusion + anti-aliasing
   if (EFFECTS) {
     const drawing = renderer.getDrawingBufferSize(new THREE.Vector2());
-    const full = buildChain(drawing.x, drawing.y, { rest: PRESENTATION && !ULTRA && !HEADLESS && REST.on });
+    const full = buildChain(drawing.x, drawing.y, { rest: PRESENTATION && !ULTRA && !HEADLESS && REST.on, aoScale: AO_SCALE });
     state.chains = { full, low: null };
     Object.assign(state, { gtao: full.gtao, rest: full.rest, accumulate: full.accumulate, balancePass: full.balance });
     if (full.balance) state.balanceTarget = new THREE.Vector3(1, 1, 1);
@@ -1330,6 +1328,36 @@ function turnable(material, from, to) {
 }
 
 /**
+ * three.js's denoiser with another main(). The occlusion's noise is a 5 x 5 tile of angles, so the plain mean of
+ * the 5 x 5 pixels around each one holds every angle once and has no grain, in a single frame. The 16 scattered
+ * samples it replaces left some, and rebuilt a normal from the depth for each. Only pixels on the same plane count.
+ */
+function tileDenoiser(source) {
+  const at = source.indexOf("void main() {");
+  if (at < 0) throw new Error("PoissonDenoiseShader: no main() in its shader");
+  return source.slice(0, at) + /* glsl */ `void main() {
+      float depth = getDepth(vUv);
+      if (depth >= 1.0) discard;
+      vec3 viewPos = getViewPosition(vUv, depth);
+      vec3 viewNormal = getViewNormal(vUv);
+      float tolerance = 0.01 - 0.005 * viewPos.z;
+      ivec2 pixel = ivec2(gl_FragCoord.xy), last = ivec2(resolution) - 1;
+      float sum = 0.0, weights = 0.0;
+      for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+          ivec2 p = clamp(pixel + ivec2(x, y), ivec2(0), last);
+          vec2 uv = (vec2(p) + 0.5) / resolution;
+          float away = abs(dot(viewNormal, getViewPosition(uv, getDepth(uv)) - viewPos));
+          float w = max(0.0, 1.0 - away / tolerance);
+          sum += w * texelFetch(tDiffuse, p, 0).r;
+          weights += w;
+        }
+      }
+      gl_FragColor = vec4(vec3(weights > 0.0 ? sum / weights : texelFetch(tDiffuse, pixel, 0).r), 1.0);
+    }`;
+}
+
+/**
  * The ambient occlusion at `scale` of the frame's width and height, whatever size the composer gives it.
  * Below 1, stretched back over the frame, each pixel takes the occlusion of the nearby samples at its own
  * depth: a plain bilinear stretch bled a darker band from the objects in front onto the wall behind them.
@@ -1338,8 +1366,8 @@ class ScaledGTAOPass extends GTAOPass {
   constructor(scene, camera, width, height, scale = 1) {
     super(scene, camera, width, height);
     this.scale = scale;
-    this.turns = [turnable(this.gtaoMaterial, "float(i) / float(DIRECTIONS) * PI", "(float(i) + turn) / float(DIRECTIONS) * PI"),
-      turnable(this.pdMaterial, "noiseTexel[index % 4] * 2. * PI", "(noiseTexel[index % 4] + turn) * 2. * PI")];
+    this.noiseTurn = turnable(this.gtaoMaterial, "float(i) / float(DIRECTIONS) * PI", "(float(i) + turn) / float(DIRECTIONS) * PI");
+    this.pdMaterial.fragmentShader = tileDenoiser(this.pdMaterial.fragmentShader);
     if (scale >= 1) return;
     this.blendMaterial.dispose();
     this.blendMaterial = new THREE.ShaderMaterial({
@@ -1355,7 +1383,7 @@ class ScaledGTAOPass extends GTAOPass {
 
   /** The noise of the next frame, turned by `share` (0 to 1) of its period. */
   turn(share) {
-    for (const u of this.turns) u.value = share;
+    this.noiseTurn.value = share;
   }
 
   setSize(width, height) {
@@ -1412,7 +1440,7 @@ const DepthAwareBlendShader = {
       vec2 p = vUv * aoSize - 0.5;
       vec2 f = fract(p);
       vec2 base = (floor(p) + 0.5) / aoSize;
-      float sum = 0.0, weights = 0.0, nearest = 1e20;
+      float sum = 0.0, weights = 0.0, nearest = 1e20, darkest = 1.0;
       vec3 fallback = vec3(1.0);
       for (int j = 0; j < 2; j++) {
         for (int i = 0; i < 2; i++) {
@@ -1424,10 +1452,17 @@ const DepthAwareBlendShader = {
           float w = b.x * b.y * max(0.0, 1.0 - dz * 25.0);
           sum += ao.r * w;
           weights += w;
+          darkest = min(darkest, ao.r);
           if (dz < nearest) { nearest = dz; fallback = ao; }
         }
       }
       vec3 ao = weights > 1e-4 ? vec3(sum / weights) : fallback;
+      // an outline's pixel mixes two surfaces but has the depth of one: the darker occlusion of the two, or a lit
+      // object's outline shows as a bright dashed line against the shade behind it
+      vec2 px = 1.0 / vec2(textureSize(tDepth, 0));
+      float step1 = max(abs(distanceAt(vUv + vec2(px.x, 0.0)) - z), abs(distanceAt(vUv - vec2(px.x, 0.0)) - z));
+      float step2 = max(abs(distanceAt(vUv + vec2(0.0, px.y)) - z), abs(distanceAt(vUv - vec2(0.0, px.y)) - z));
+      if (max(step1, step2) > 0.01 * z) ao = min(ao, vec3(darkest));
       gl_FragColor = vec4(mix(vec3(1.0), ao, intensity), 1.0);
     }`,
 };

@@ -17,8 +17,8 @@ from housegen.projects.models import Project
 from housegen.render import kits
 
 BASELINE = "2026-09-12-baseline"
-LATEST = "2026-12-26-v49"  # the newest snapshot
-VIEWER = "2026-12-26-v49"  # the viewer's default (index.json "viewer"), set when a reviewed snapshot is approved
+LATEST = "2026-12-27-v50"  # the newest snapshot
+VIEWER = "2026-12-27-v50"  # the viewer's default (index.json "viewer"), set when a reviewed snapshot is approved
 
 
 @pytest.fixture

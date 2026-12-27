@@ -1,6 +1,6 @@
 {
   "pinned": "2026-09-12-baseline",
-  "viewer": "2026-12-26-v49",
+  "viewer": "2026-12-27-v50",
   "versions": [
     {
       "name": "2026-09-12-baseline",
@@ -251,6 +251,11 @@
       "name": "2026-12-26-v49",
       "date": "2026-12-26",
       "note": "v48 without the grain in the corners once the camera rests (kit/runtime.js). Since v47 the ambient occlusion is drawn at the canvas's size (v45 drew it 1.5 x as wide and as high at 150 %, which hid its noise), and the eight frames averaged at rest all had the same noise. Each now turns the two noise angles, the occlusion's directions and its denoiser's disc, by an equal share of their period, so every pixel averages the same directions. Measured on an L4 at 2947 x 1747, Montelly version 33, three views each of Salon and Ch.1 (mean high-pass on flat areas, all six averaged): v45 0.219, v48 0.316, v49 0.240; the eight frames take 166 ms (v48 168 ms). The first frame, moving frames and headless renders are v48's. The viewer's default since 2026-12-27 (the owner's go), not pinned."
+    },
+    {
+      "name": "2026-12-27-v50",
+      "date": "2026-12-27",
+      "note": "One quality, moving or at rest (kit/runtime.js). Frames of a moving camera are drawn at the canvas's size like the others (v47 to v49 drew them at 2.4 MP and stretched them; ?adapt=1 brings that back). The ambient occlusion, at half the width and height, has no grain in a single frame: its noise is a 5 x 5 tile, and the denoiser now averages exactly one tile, on the same plane. Outline pixels take the darker occlusion of their two surfaces. L4 at 2947 x 1747, Montelly version 33, turning in Salon and Ch.1: 10 to 20 ms a frame (v49 5 to 8 ms), the orbit outside 31 ms as in v49. Not pinned."
     }
   ]
 }

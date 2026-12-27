@@ -193,6 +193,25 @@ Mean high-pass on flat areas, L4, 2947 x 1747, the mean of three views each in S
 v49 0.240. The eight frames take as long as in v48 (166 and 168 ms). 16 frames, or the occlusion at 1.5 times the
 size, showed no visible gain. A moving camera still shows v48's grain: its frames are not averaged.
 
+## One quality, moving or at rest (2026-12-27, renderer v50)
+
+The owner wants the same picture while moving as at rest, at the cost of frame rate. v47's second chain (2.4 MP while
+the camera moves, stretched) is off; `?adapt=1` brings it back.
+
+A moving frame cannot be averaged with others, so its occlusion has to be free of grain by itself. The noise of
+three.js's GTAO is a 5 x 5 tile of angles. Its denoiser took 16 scattered samples, which leave a residue; `tileDenoiser`
+takes the mean of the 5 x 5 pixels around each one, on the same plane, which holds every angle once. At half the width
+and height the occlusion then looks the same as at full size, moving and at rest. An outline's pixel takes the darker
+occlusion of its two surfaces: without that, curtains had a bright dashed line against the shade behind them.
+
+| L4, 2947 x 1747, ms per frame | v49 moving | v50, full-size occlusion | v50 |
+|---|---|---|---|
+| turning in Salon, three views | 8.4, 6.9, 5.7 | 18.8, 17.8, 16.1 | 13.4, 12.3, 10.8 |
+| turning in Ch.1, three views | 8, 5.3, 5.5 | 25, 16, 17 | 14 to 20, 10.3, 10.9 |
+| orbit outside | 30.7 | not measured | 31.3 |
+
+Not measured on the owner's RTX 3050.
+
 ## Not done yet, in the order to try them
 
 Textures with grain, then trees, then something behind the glass, each on a presentation page,
