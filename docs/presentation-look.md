@@ -182,6 +182,17 @@ captured luminance match v47 to 4 digits. The bathroom on the top floor is 1 % b
 storeys it reached later with the box projection of the room the walker stood in, while v48 captures every room
 with it off, as v47 did for the first storey.
 
+## Grain at rest (2026-12-26, renderer v49)
+
+v47 draws the ambient occlusion at the canvas's size. v45 drew it at 1.5 times the width and height on a 150 %
+screen, and shrinking it hid its noise; from v47 it showed as speckles in corners and beside curtains. The eight
+frames averaged at rest did not remove them, because all eight had the same noise. In v49 each frame turns the noise
+by an equal share of its period (`RestPass.turn`, `turnable`), so every pixel averages the same directions.
+
+Mean high-pass on flat areas, L4, 2947 x 1747, the mean of three views each in Salon and Ch.1: v45 0.219, v48 0.316,
+v49 0.240. The eight frames take as long as in v48 (166 and 168 ms). 16 frames, or the occlusion at 1.5 times the
+size, showed no visible gain. A moving camera still shows v48's grain: its frames are not averaged.
+
 ## Not done yet, in the order to try them
 
 Textures with grain, then trees, then something behind the glass, each on a presentation page,

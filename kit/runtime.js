@@ -1322,6 +1322,13 @@ const GradeShader = {
     }`,
 };
 
+/** Adds a `turn` uniform to a pass of three.js whose noise is an angle per pixel: `from` in its shader becomes `to`. */
+function turnable(material, from, to) {
+  if (!material.fragmentShader.includes(from)) throw new Error(`${material.name || "GTAO"}: no "${from}" in its shader`);
+  material.fragmentShader = `uniform float turn;\n${material.fragmentShader.replaceAll(from, to)}`;
+  return (material.uniforms.turn = { value: 0 });
+}
+
 /**
  * The ambient occlusion at `scale` of the frame's width and height, whatever size the composer gives it.
  * Below 1, stretched back over the frame, each pixel takes the occlusion of the nearby samples at its own
@@ -1331,6 +1338,8 @@ class ScaledGTAOPass extends GTAOPass {
   constructor(scene, camera, width, height, scale = 1) {
     super(scene, camera, width, height);
     this.scale = scale;
+    this.turns = [turnable(this.gtaoMaterial, "float(i) / float(DIRECTIONS) * PI", "(float(i) + turn) / float(DIRECTIONS) * PI"),
+      turnable(this.pdMaterial, "noiseTexel[index % 4] * 2. * PI", "(noiseTexel[index % 4] + turn) * 2. * PI")];
     if (scale >= 1) return;
     this.blendMaterial.dispose();
     this.blendMaterial = new THREE.ShaderMaterial({
@@ -1342,6 +1351,11 @@ class ScaledGTAOPass extends GTAOPass {
       blendSrc: THREE.DstColorFactor, blendDst: THREE.ZeroFactor,
       blendSrcAlpha: THREE.DstAlphaFactor, blendDstAlpha: THREE.ZeroFactor, blendEquationAlpha: THREE.AddEquation,
     });
+  }
+
+  /** The noise of the next frame, turned by `share` (0 to 1) of its period. */
+  turn(share) {
+    for (const u of this.turns) u.value = share;
   }
 
   setSize(width, height) {
@@ -1473,6 +1487,12 @@ class RestPass extends Pass {
   }
 
   get done() { return this.count >= this.samples; }
+
+  /**
+   * How far the next frame turns the ambient occlusion's noise. The frames share its period equally, so every
+   * pixel averages the same directions; with the same noise in each, its grain stayed in the average.
+   */
+  get turn() { return ((this.count * 5) % this.samples) / this.samples; }
 
   reset() { this.count = 0; }
 
@@ -2914,6 +2934,7 @@ function renderFrame() {
     low.drawn = true;
   }
   const jittered = chain?.rest?.jitter(camera, renderer);
+  chain?.gtao.turn(chain.rest?.turn ?? 0);
   if (chain) drawChain(chain);
   else renderer.render(scene, camera);
   if (low && chain === low) low.drawn = true;
