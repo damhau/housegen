@@ -418,7 +418,8 @@ bath in white tiles", "make it contemporary") is one line of src/style.js, not a
 Roles and their names: fixtures and builtIns "black"|"white"|"brass"|"chrome"|"bronze" · fittings "chrome"|"black" ·
 wallTile "white"|"marble-grey" · bathFloor "tile"|"marble-light" (a bath's or WC's "tile" floor) · bedding
 "linen"|"olive" · featureWall "none"|"panelled" · handles "none"|"black"|"steel" · rug "sand"|"charcoal" ·
-sofaDressing "none"|"olive" · furnitureTone "any"|"dark" · models { "<model name>": "<model or role name>" } (a name
+sofaDressing "none"|"olive" · furnitureTone "any"|"dark" · statement "none"|"brass-discs"|"brass-globes"|"brass-cluster"|
+"brass-ring" (the chandelier and large picture of a room: { living, dining, bedroom } or per room) · models { "<model name>": "<model or role name>" } (a name
 mapped to itself keeps it). A piece's own option (finish, fittings, handles, bedding, tiles, a rug's color) wins over all, in every style.
 panelledWall(width, { height=1.25, board=0.12, color="#8a8a85" }) (import { panelledWall } from "housekit/interior")
   → a panelled feature wall with an oak ledge on top (0.11 deep), against a wall: fx.onWall(room.polygon, edge, at, p,

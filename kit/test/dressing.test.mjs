@@ -528,3 +528,40 @@ test("the same scene draws the same dressing", () => {
   };
   assert.deepEqual(plan(), plan());
 });
+
+test("a living room without a large picture gets one over its sofa, on solid wall; one that has it, none (#119)", async () => {
+  globalThis.__housekitSeed = "dress";
+  const { root, sofa } = flat();
+  dressRooms(root);
+  const art = held(root, (u) => u.dressing === "art" && u.room === "Séjour");
+  assert.ok(art.length >= 1, "a print");
+  const over = art.find((h) => Math.abs(at(h).x - at(sofa).x) < 0.05);
+  const box = new THREE.Box3().setFromObject(over), seat = new THREE.Box3().setFromObject(sofa);
+  assert.ok(box.min.y > seat.max.y + 0.1, "above the sofa's back");
+  assert.ok(box.max.x - box.min.x >= 0.6, "centred on it");
+  const ids = art.map((h) => h.userData.art);
+  assert.equal(new Set(ids).size, ids.length, "no print twice");
+  resetObjects();
+  setHouseStyle({ statement: "none" });
+  const plain = flat();
+  dressRooms(plain.root);
+  assert.equal(held(plain.root, (u) => u.dressing === "art").length, 0, "a house can say none");
+});
+
+test("a statement room's longest bare wall takes a round mirror or a print, clear of the windows, doors and pictures (#119)", () => {
+  for (const [name, what] of [["brass-discs", "mirror"], ["brass-globes", "art"]]) {
+    globalThis.__housekitSeed = "dress";
+    resetObjects();
+    setHouseStyle({ statement: { default: "none", living: name } });
+    const { root } = flat();
+    dressRooms(root);
+    const hung = held(root, (u) => ["art", "mirror"].includes(u.dressing) && u.room === "Séjour");
+    assert.ok(hung.some((h) => h.userData.dressing === what), `${name}: ${hung.map((h) => h.userData.dressing)}`);
+    const boxes = hung.map((h) => new THREE.Box3().setFromObject(h));
+    boxes.forEach((b, i) => {
+      assert.ok(b.min.x > -0.05 && b.max.x < 10.05 && b.min.z > 3.45 && b.max.z < 8.05, "in the room");
+      boxes.slice(i + 1).forEach((c) => assert.ok(!b.intersectsBox(c), `${name}: two apart`));
+      for (const [x0, x1] of [[2.6, 3.5], [4.6, 5.4], [7.6, 9.0]]) assert.ok(b.min.z > 3.7 || b.max.x < x0 || b.min.x > x1, "not over a door");
+    });
+  }
+});

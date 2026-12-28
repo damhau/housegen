@@ -13,6 +13,7 @@ import { FIXTURES } from "../lighting.js";
 import { BUILT_IN } from "../lighting-built-in.js";
 import interior, { FEATURE_WALLS } from "../interior.js";
 import { OBJECTS } from "../objects.js";
+import { CHANDELIERS, STATEMENTS } from "../statements.js";
 
 afterEach(() => setHouseStyle({}));
 
@@ -29,6 +30,7 @@ const CATALOGUES = {
   sofaDressing: SOFA_DRESSINGS,
   furnitureTone: FURNITURE_TONES,
   accents: ACCENTS,
+  statement: STATEMENTS,
   models: null, // a map: model names to model or role names
   lamps: { kit: true, "table-lamp": true, "desk-lamp": true, "floor-lamp": true, pendant: true },
 };
@@ -463,5 +465,16 @@ test("a contemporary room's accent is olive, sand or grey; a scandinavian room's
   } finally {
     delete globalThis.__housekitSeed;
     resetObjects();
+  }
+});
+
+test("every style names a statement piece for the living room, the dining room and the main bedroom (#119)", () => {
+  for (const [name, style] of Object.entries(STYLES)) {
+    for (const use of ["living", "dining", "bedroom"]) {
+      const spec = STATEMENTS[style.statement[use]];
+      assert.ok(spec, `${name}: no statement piece for the ${use}`);
+      assert.ok(CHANDELIERS.has(spec.light) && spec.light in FIXTURES, `${name}.${use}: ${spec.light}`);
+      assert.ok(FINISHES.includes(spec.finish), `${name}.${use}: ${spec.finish}`);
+    }
   }
 });

@@ -38,7 +38,7 @@ def _pixels(img, step_px):
 
 def mean_encoded(img, step_px=7):
     """The mean of an image's pixels as Blender reads them: an 8-bit sRGB image's are its encoded values, not linear
-    (a grey of 128 reads 0.502). The finish gains, the bouclé, the oak and the exterior ground were tuned with it."""
+    (a grey of 128 reads 0.502). The finish gains, the bouclé and the oak were tuned with it."""
     return _pixels(img, step_px).mean(axis=0)
 
 

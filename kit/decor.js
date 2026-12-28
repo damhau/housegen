@@ -4,6 +4,7 @@
 //     real size, standing or hanging where the fixture did, and keeps the fixture's lights, moved into the lamp's
 //     shade (objects.js `light`); a pendant's cord is lengthened or shortened (`cord`) so the lamp hangs from the
 //     ceiling to where the fixture's bottom was. A room's lamps of one family are one piece (a pair by a bed);
+//   - a statement room's chandelier keeps its own shape, in the statement's finish (statements.js, #119);
 //   - the kit's parametric entrance bench becomes a catalogue bench, its back where the bench's was;
 //   - "wall-art" (fx.model) frames a print of art.js: the house's rooms in the order a set photographs them, each print
 //     once in the house while there are prints left, a print where its kind suits the room (the archviz spike's
@@ -14,6 +15,7 @@ import * as THREE from "three";
 import { ART } from "./art.js";
 import { track } from "./finishes.js";
 import { catalogueModel, hash, pickObject, sceneKey, shuffled } from "./furnish.js";
+import { statementInto, statementLights } from "./statements.js";
 import { look, styleName } from "./styles.js";
 
 const ASSETS = new URL("/kit/assets/", import.meta.url);
@@ -221,6 +223,15 @@ export function allocateArt(pieces, style = styleName()) {
   });
 }
 
+/** A print for `use` that none of the scene's `parts` has hung yet, one wider than tall if `wide`; null when none is left. */
+export function spareArt(parts, use, { wide = false } = {}) {
+  const hung = new Set();
+  for (const part of parts) part.traverse((o) => { if (typeof o.userData?.art === "string") hung.add(o.userData.art); });
+  const left = shuffled(ART.filter((e) => e.styles.includes(styleName()) && !hung.has(e.id)), hash(`${sceneKey()}|statement-art`));
+  const fits = left.filter((e) => !wide || e.w / e.h > 1.15);
+  return fits.find((e) => suits(e, use)) ?? fits[0] ?? null;
+}
+
 const _mats = new Map();
 const mat = (key, make) => (_mats.has(key) ? _mats.get(key) : (_mats.set(key, make()), _mats.get(key)));
 
@@ -282,7 +293,8 @@ function artInto(p, e) {
 
 /**
  * What the scene's decor draws from the catalogue, in scene order: { lamps: [[fixture, piece, room]], benches:
- * [[bench, piece, room]], art: [[placeholder, print, room]] } (room: its floor plan's room, null outside one).
+ * [[bench, piece, room]], art: [[placeholder, print, room]], statements: statements.js statementLights } (room: its
+ * floor plan's room, null outside one).
  */
 export function decorPlan(root) {
   root.updateMatrixWorld(true);
@@ -294,9 +306,11 @@ export function decorPlan(root) {
     else if (u.kind === "furniture" && u.name === "bench" && !u.model) found.benches.push(o);
     else if (u.kind === "furniture" && u.art && typeof u.art === "object") found.art.push(o);
   });
-  const out = { lamps: [], benches: [], art: [] };
+  const out = { lamps: [], benches: [], art: [], statements: statementLights(root) };
+  const kept = new Set(out.statements.map(([f]) => f));
   const matched = new Map(); // family -> room -> piece
   for (const f of found.lamps) {
+    if (kept.has(f)) continue;
     const room = roomOf(plans, f), family = f.userData.fixture.family;
     const role = lampRole(family, room?.name);
     if (!role) continue;
@@ -331,11 +345,12 @@ export function decorPlan(root) {
 export function catalogueDecor(root) {
   const plan = decorPlan(root);
   for (const [p, e] of plan.art) artInto(p, e);
+  for (const st of plan.statements) statementInto(st);
   if (BROWSER) {
     for (const [f, o] of plan.lamps) track(catalogueModel(o).then((m) => m && lampInto(f, o, m)));
     for (const [b, o] of plan.benches) track(catalogueModel(o).then((m) => m && benchInto(b, o, m)));
   }
-  return plan.lamps.length + plan.benches.length + plan.art.length;
+  return plan.lamps.length + plan.benches.length + plan.art.length + plan.statements.length;
 }
 
 export default { catalogueDecor, decorPlan, lampRole, allocateArt, artSize, framedPrint, setCord, FRAMES };

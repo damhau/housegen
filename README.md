@@ -130,7 +130,9 @@ service, `deploy/modal_photo.py` on Modal:
    trees, the far landscape) or the house alone on its plot, and scores up to six exterior viewpoints around it,
    each with a sun at a real date and hour at the plot that lights the façades in view. The `.blend` files are
    cached per version on the `housegen-photo` volume, the two exterior builds side by side: switching a set's
-   exteriors builds only the missing one. The neighbours' roofs follow the context's roof spec as the viewer
+   exteriors builds only the missing one. The neighbours' walls and openings are the viewer's (#125): the export
+   page lays them out with its own `kit/context.js` and hands them over as `neighbours.json`, in the plot's
+   alignment, so another alignment builds them again. Their roofs follow the context's roof spec as the viewer
    draws them (#145, `photo/blender/roofs.py`): each cover's scan at its real size with its courses along the
    eaves, tinted by the house's colour, ridge caps, gutters, gravel, sedum or membrane on flat roofs, and the solar
    modules; flat roofs get a parapet with a metal coping, darker patches in their gravel and the roof equipment the
@@ -262,6 +264,10 @@ room.
   (`POST …/versions/{n}/clear-interior`, #118). Exterior changes made since the furnishing stay. It removes the interior's
   modules and what `src/scene.js` takes from them, then loads the house once. A scene that builds the inside and the
   outside together, or that no longer loads, is refused and nothing changes. The next Furnish starts from an empty house.
+- **Statement pieces** (`kit/statements.js`, from `2026-12-28-v52`, #119): the style's `statement` names what a living
+  room, a dining room and each unit's main bedroom are remembered by: a chandelier in brass, a large picture, a round
+  mirror or a print on the longest bare wall. `statement: "none"` in `src/style.js` turns it off, for the house or one
+  room.
 - To test a renderer before it is the viewer's default, pass `kit=<snapshot>` to Furnish (`POST …/interior`, a form
   field) or to a listing shoot (`POST …/listing`, JSON). An unlisted name answers 422.
 

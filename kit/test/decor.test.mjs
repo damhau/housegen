@@ -56,6 +56,7 @@ test("every catalogue lamp has its light inside it, a hanging one its cord, in b
 
 test("a room's lamps of one family are one piece, other rooms draw others; built-ins are left alone", () => {
   globalThis.__housekitSeed = "decor";
+  setHouseStyle({ statement: "none" });
   const { root, at } = house();
   const pair = [at(fx.fixture("globeTableLamp"), 0.5, 0.4, 0.55), at(fx.fixture("globeTableLamp"), 2.5, 0.4, 0.55)];
   const other = at(fx.fixture("globeTableLamp"), 4.5, 0.4, 0.55);
@@ -129,4 +130,38 @@ test("the kit's decor models are drawn as catalogue roles", async () => {
   setHouseStyle({ style: "contemporary" });
   assert.equal(look("models", { kind: "dining-chair-grey" }), "dining-chair-black");
   assert.equal(look("models", { kind: "wall-art-gallery" }), "wall-art", "a style's own map keeps the kit's");
+});
+
+test("a statement room's chandelier keeps its shape in brass, a lone pendant becomes one, other rooms draw the catalogue (#119)", () => {
+  globalThis.__housekitSeed = "statement";
+  setHouseStyle({ style: "contemporary" });
+  const { root, at } = house();
+  const arms = at(fx.fixture("discArms", { span: 1, drop: 0.5 }), 2, 6, 2.475);
+  const small = at(fx.fixture("globePendant", { drop: 0.5 }), 6, 1.5, 2.475);
+  const bed = at(fx.bed({ width: 1.6 }), 2, 1.2);
+  const lone = at(fx.fixture("domePendant", { drop: 0.5 }), 2, 1.5, 2.475);
+  const [shape, height] = [arms.children.length, lone.userData.height];
+  const plan = decorPlan(root);
+  assert.deepEqual(plan.statements.map(([f]) => f).sort((a, b) => a.id - b.id), [arms, lone].sort((a, b) => a.id - b.id));
+  assert.deepEqual(plan.lamps.map(([f]) => f), [small], `not the main bedroom (${bed.userData.name})`);
+  resetObjects();
+  catalogueDecor(root);
+  assert.equal(arms.userData.fixture.finish, "brass");
+  assert.equal(arms.children.length, shape);
+  assert.equal(arms.userData.model, undefined, "no catalogue lamp");
+  assert.equal(lone.userData.fixture.family, "ledRing");
+  assert.ok(lone.userData.height <= height + 0.2, "hangs no lower");
+  let lights = 0;
+  lone.traverse((o) => { if (o.isLight) lights++; });
+  assert.ok(lights > 0, "it lights the room");
+});
+
+test("a finish the piece or the house names stays on a statement chandelier", () => {
+  for (const [style, params, finish] of [[{}, { finish: "chrome" }, "chrome"], [{ fixtures: "bronze" }, {}, "bronze"]]) {
+    setHouseStyle(style);
+    const { root, at } = house();
+    const f = at(fx.fixture("discArms", params), 2, 6, 2.475);
+    catalogueDecor(root);
+    assert.equal(f.userData.fixture.finish, finish);
+  }
 });

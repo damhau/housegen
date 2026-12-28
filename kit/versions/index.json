@@ -261,6 +261,11 @@
       "name": "2026-12-28-v51",
       "date": "2026-12-28",
       "note": "A darker outdoors in the Final look (kit/runtime.js, #150): exposure 0.55 (v50 1.0), with a little more sky fill in the shade (0.35 for 0.30). The rooms no longer start from the outdoor exposure and keep the sky light they had: on Montelly version 33 the pictures of the living room, the main bedroom and the kitchen are v50's to one level of 255, and the living room's in the morning, in the evening and in winter too. The dollhouse keeps the rooms' exposure. Not the viewer's default: the owner decides. Not pinned."
+    },
+    {
+      "name": "2026-12-28-v52",
+      "date": "2026-12-28",
+      "note": "Statement pieces (kit/statements.js, #119): the style names one for the living room, the dining room and each unit's main bedroom. A chandelier the scene hung there keeps its shape, in brass, where v51 drew a small catalogue pendant or a black one; a lone pendant becomes the statement's chandelier at its height. A room without a large picture gets one over its sofa, bed or sideboard, its longest bare wall a print or a round mirror, and a sideboard a leaning print. A finish the piece, the room or the house names stays. Montelly version 33: 2 chandeliers in brass, a mirror in the living room and a print in the dining room. Outdoors as v51. Not the viewer's default. Not pinned."
     }
   ]
 }

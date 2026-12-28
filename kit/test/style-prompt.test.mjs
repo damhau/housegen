@@ -8,9 +8,11 @@ import { FINISHES } from "../lighting-parts.js";
 import { FLOOR_TILES, WALL_TILES } from "../finishes.js";
 import { BEDDING, FITTINGS, FURNITURE_TONES, HANDLES, RUGS, SOFA_DRESSINGS } from "../furnish.js";
 import { FEATURE_WALLS } from "../interior.js";
+import { STATEMENTS } from "../statements.js";
 
 const finishes = Object.fromEntries(FINISHES.map((f) => [f, true]));
 const CATALOGUES = {
+  statement: STATEMENTS,
   fixtures: finishes,
   builtIns: finishes,
   fittings: FITTINGS,

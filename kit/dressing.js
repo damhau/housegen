@@ -8,6 +8,8 @@
 //   - a sideboard: something tall at one end, a jar or a vase, books with something small on them at the other; a
 //     living or dining room without low storage gets the style's catalogue sideboard on a free wall, dressed so;
 //   - the floor: a plant, a pouf, a basket or a floor vase in a free corner, more of them in a larger room;
+//   - a statement room (statements.js, #119): a large print over its sofa, its bed or its sideboard when it has no
+//     large picture, a print or a round mirror on its longest bare wall, and a print leaning on a sideboard with nothing on the wall above it;
 //   - a bath: a towel over the tub's front rim, a towel over a walk-in shower's glass panel (on a bar on its back wall,
 //     clear of its fittings, when the panel is too narrow), now and then a stool with folded towels, a towel on a bar
 //     on a free wall (never over a bath or a shower) when the room has neither a towel rail nor a shower's bar; a towel
@@ -22,12 +24,14 @@
 
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { roomOf, roomsOf } from "./decor.js";
+import { artSize, framedPrint, roomOf, roomsOf, spareArt } from "./decor.js";
 import { track } from "./finishes.js";
 import { catalogueModel, finish, hash, measureSofa, model, overBar, pickObject, sceneKey, shuffled, towelCloth } from "./furnish.js";
 import { polygonArea, wallOpenings } from "./interior.js";
 import { coverAlong, pieceType } from "./layout.js";
+import { metal } from "./lighting-parts.js";
 import { readWalls } from "./quantities.js";
+import { statementRooms } from "./statements.js";
 
 const BROWSER = typeof window !== "undefined";
 const DEG = Math.PI / 180;
@@ -714,6 +718,134 @@ function sofas(ctx) {
 
 const SIDEBOARD = /sideboard|buffet|credenza|commode|dresser|console|media|tv/i;
 
+// ---------------------------------------------------------------- statement art (#119)
+
+const LARGE = 0.9; // a picture this long is the room's large one
+const EYE = 1.6; // a picture's middle over the floor
+const BARE = 1.9;
+const PICTURE = /art|painting|print|poster|picture|canvas/i;
+const TILT = 5 * DEG;
+
+const storeyOf = (ctx, room) => ctx.scene.storeys.find((s) => s.rooms.some((r) => r.room === room));
+
+// whether a flat piece `w` wide, its foot at plan point `f` (its back to the wall, +z to the room), is clear of what
+// hangs or stands there, `ahead` before it too, and has a solid wall behind it from y0 to y1 (world)
+function wallClear(ctx, s, f, w, y0, y1, { but = [], ahead = 0.1 } = {}) {
+  const probes = steps(-w / 2, w / 2, 0.15).flatMap((u) => [0.02, 0.1, ahead].map((v) => f.world(u, v)));
+  const near = [...ctx.scene.pieces.filter((q) => !but.includes(q)), ...ctx.hung].map((q) => q.box)
+    .filter((b) => b.min.y < y1 + 0.05 && b.max.y > y0 - 0.05);
+  if (near.some((b) => probes.some((p) => hits(p, 0.03, [b.min.x, b.min.z, b.max.x, b.max.z])))) return false;
+  if ([...s.doors, ...s.windows].some((o) => o.y1 + s.y > y0 && o.y0 + s.y < y1 && probes.some((p) => segDist(p, o.a, o.b).d < 0.25))) return false;
+  ctx.backings ??= backings(ctx.root);
+  return backed(ctx.backings, f, new THREE.Box3(new THREE.Vector3(-w / 2, 0, 0), new THREE.Vector3(w / 2, y1 - y0, 0.04)), y0, y1);
+}
+
+// a flat piece `g` hung or leant at world point `at`, facing `yaw`
+function hang(ctx, what, room, g, [w, h], at, yaw, extra = {}, tilt = 0) {
+  const o = holder(ctx, what, room, at, yaw, { footprint: [w, 0.03], height: h, ...extra });
+  if (tilt) o.rotation.set(-tilt, o.rotation.y, 0, "YXZ");
+  o.add(g);
+  const f = frameAt(at.x, at.y, at.z, yaw), ends = [-w / 2, w / 2].map((u) => f.world(u, 0));
+  ctx.hung.push({ box: new THREE.Box3(new THREE.Vector3(Math.min(...ends.map((q) => q[0])), at.y, Math.min(...ends.map((q) => q[1]))),
+    new THREE.Vector3(Math.max(...ends.map((q) => q[0])), at.y + h, Math.max(...ends.map((q) => q[1])))) });
+  return o;
+}
+const hangPrint = (ctx, room, e, long, at, yaw, tilt) => {
+  const { g, size } = framedPrint(e, long);
+  return hang(ctx, "art", room, g, size, at, yaw, { art: e.id, model: e.id }, tilt);
+};
+
+// a round mirror `d` across in a slim metal frame, bottom-centred, its back on z = -0.015
+function roundMirror(d, metalName) {
+  const g = new THREE.Group(), face = 0.014;
+  mesh(g, new THREE.TorusGeometry(d / 2 - face / 2, face / 2, 12, 96).scale(1, 1, 2), metal(metalName), [0, d / 2, 0]);
+  mesh(g, new THREE.CylinderGeometry(d / 2 - face / 2, d / 2 - face / 2, 0.012, 96).rotateX(Math.PI / 2), finish.mirror(), [0, d / 2, 0]).name = "mirror";
+  return g;
+}
+
+// the large print over the bed, the sofa or the sideboard of a room without one
+function overPiece(ctx, s, room, poly, mine) {
+  const wanted = [(p) => p.type === "bed" && p.w >= 1.35, (p) => p.type === "sofa", (p) => SIDEBOARD.test(p.name) && p.d <= 0.65];
+  const e = spareArt([ctx.root, ctx.group], room.use, { wide: true });
+  for (const p of e ? wanted.flatMap((is) => mine.filter(is)) : []) {
+    const back = p.f.world((p.lb.min.x + p.lb.max.x) / 2, p.lb.min.z);
+    const edge = poly.map((a, i) => segDist(back, a, poly[(i + 1) % poly.length])).sort((x, y) => x.d - y.d)[0];
+    if (edge.d > 0.35) continue;
+    for (const long of [1.3, 1.1, LARGE]) {
+      const [fw, fh] = artSize(e, long), y0 = Math.max(s.y + EYE - fh / 2, p.box.max.y + 0.15);
+      if (fw > p.w || y0 + fh > s.y + s.height - 0.2) continue;
+      const f = frameAt(edge.q[0], y0, edge.q[1], p.f.yaw), [x, z] = f.world(0, 0.022);
+      if (wallClear(ctx, s, f, fw, y0, y0 + fh)) return hangPrint(ctx, room, e, long, new THREE.Vector3(x, y0, z), p.f.yaw);
+    }
+  }
+  return null;
+}
+
+// a large print or a mirror in the middle of the room's longest bare stretch of wall, BARE long at the least
+function onBareWall(ctx, s, room, poly, spec) {
+  const e = spec.wall === "print" ? spareArt([ctx.root, ctx.group], room.use, { wide: true }) : null;
+  if (spec.wall === "print" && !e) return null;
+  const [w, h] = e ? artSize(e, 1.2) : [0.9, 0.9], y0 = s.y + EYE - h / 2;
+  if (y0 + h > s.y + s.height - 0.2) return null;
+  let best = null;
+  poly.forEach((a, i) => {
+    const b = poly[(i + 1) % poly.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len < BARE) return;
+    const t = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    const n = inside([(a[0] + b[0]) / 2 - t[1] * 0.1, (a[1] + b[1]) / 2 + t[0] * 0.1], poly) ? [-t[1], t[0]] : [t[1], -t[0]];
+    const yaw = Math.atan2(n[0], n[1]);
+    let run = [];
+    const close = () => {
+      const long = run.length ? run.at(-1) - run[0] + w : 0;
+      if (long >= BARE && (!best || long > best.long + 1e-6)) best = { long, k: (run[0] + run.at(-1)) / 2, a, t, yaw };
+      run = [];
+    };
+    for (const k of steps(w / 2 + 0.1, len - w / 2 - 0.1, 0.15)) {
+      const f = frameAt(a[0] + t[0] * k, y0, a[1] + t[1] * k, yaw);
+      if (wallClear(ctx, s, f, w, y0, y0 + h, { ahead: 0.35 })) run.push(k);
+      else close();
+    }
+    close();
+  });
+  if (!best) return null;
+  const [x, z] = frameAt(best.a[0] + best.t[0] * best.k, y0, best.a[1] + best.t[1] * best.k, best.yaw).world(0, 0.022);
+  const at = new THREE.Vector3(x, y0, z);
+  return e ? hangPrint(ctx, room, e, 1.2, at, best.yaw) : hang(ctx, "mirror", room, roundMirror(w, spec.finish), [w, h], at, best.yaw);
+}
+
+function statementArt(ctx) {
+  let n = 0;
+  for (const { room, spec } of ctx.statements) {
+    const s = storeyOf(ctx, room);
+    if (!spec.art || !s) continue;
+    const poly = s.rooms.find((r) => r.room === room).poly, mine = ctx.scene.pieces.filter((p) => p.room === room);
+    const large = mine.some((p) => (p.u.art || PICTURE.test(p.name)) && Math.max(p.w, p.box.max.y - p.box.min.y) >= LARGE);
+    if (!large && overPiece(ctx, s, room, poly, mine)) n++;
+    if (spec.wall && polygonArea(poly) >= 14 && onBareWall(ctx, s, room, poly, spec)) n++;
+  }
+  return n;
+}
+
+// a print leaning on a sideboard's top (world height `top`) against the wall behind it, `at` along it; its stretch of
+// the top, null when something hangs or stands there
+function leaning(ctx, p, top, items, u) {
+  const spec = ctx.statements.find((r) => r.room === p.room)?.spec, s = storeyOf(ctx, p.room);
+  if (!spec?.art || !s) return null;
+  const e = spareArt([ctx.root, ctx.group], p.room.use);
+  for (const long of e ? [0.72, 0.6] : []) {
+    const [fw, fh] = artSize(e, long), y0 = top + 0.001;
+    const lean = fh * Math.sin(TILT), v = p.lb.min.z + 0.02 + lean;
+    const rect = [u - fw / 2, p.lb.min.z, u + fw / 2, v + 0.016];
+    if (fw > p.w * 0.6 || items.some((i) => i.rect[0] < rect[2] && i.rect[2] > rect[0] && i.rect[1] < rect[3] && i.rect[3] > rect[1])) continue;
+    const [x0, z0] = p.f.world(u, p.lb.min.z);
+    if (!wallClear(ctx, s, frameAt(x0, y0, z0, p.f.yaw), fw, y0 + 0.05, y0 + fh, { but: [p] })) continue;
+    const [x, z] = p.f.world(u, v);
+    hangPrint(ctx, p.room, e, long, new THREE.Vector3(x, y0, z), p.f.yaw, TILT);
+    return { rect };
+  }
+  return null;
+}
+
 function sideboards(ctx) {
   let n = 0;
   for (const p of ctx.scene.pieces) {
@@ -740,6 +872,8 @@ function dressBoard(ctx, p, top, items, slot) {
   const taken = [...items];
   const room = (u, v, r) => free(taken, [u, v], r) && Math.abs(u - cu) <= L / 2 - r * 0.6;
   const tall = [cu + e * (L / 2 - 0.3), cv - 0.04], books = [cu - e * (L / 2 - 0.36), cv + 0.06], mid = [cu - e * (L / 2 - 0.66), cv - 0.05];
+  const lean = L >= 1.2 ? leaning(ctx, p, top, items, cu - e * L * 0.12) : null;
+  if (lean) taken.push(lean);
   if (room(...tall, 0.14)) {
     if (choose(["plant", "branches", "branches"], `${slot}|tall`) === "plant") modelled(ctx, "pot-plant", p.room, at(...tall), 20 * DEG, { height: 0.55 });
     else modelled(ctx, "vase", p.room, at(...tall), 0, { height: 0.3, stems: true });
@@ -1212,7 +1346,7 @@ function towelBar(ctx, s, room, poly, boxes, wet) {
 /**
  * Dress the rooms of the scene under `root` (see the top of this file): one group added as `root`'s last child, its
  * catalogue pieces loading before the first picture (track; in Node, the kit's tests, the holders stay empty).
- * Returns { pieces, rehung, nightstands, tables, sofas, sideboards, addedSideboards, floors, baths }.
+ * Returns { pieces, rehung, nightstands, tables, sofas, sideboards, addedSideboards, art, floors, baths }.
  */
 export function dressRooms(root) {
   const scene = readScene(root);
@@ -1221,9 +1355,10 @@ export function dressRooms(root) {
   group.userData = { kind: "dressing", name: "the kit's dressing" };
   root.updateMatrixWorld(true);
   const inv = root.matrixWorld.clone().invert();
-  const ctx = { root, scene, group, count: 0, taken: [], boxes: new Map(), yaw0: frameOf(root).yaw, toGroup: (v) => v.clone().applyMatrix4(inv) };
+  const ctx = { root, scene, group, count: 0, taken: [], boxes: new Map(), yaw0: frameOf(root).yaw,
+    statements: statementRooms(root), hung: [], toGroup: (v) => v.clone().applyMatrix4(inv) };
   const done = {
-    rehung: rehang(ctx), nightstands: nightstands(ctx), tables: diningTables(ctx), sofas: sofas(ctx), sideboards: sideboards(ctx),
+    rehung: rehang(ctx), nightstands: nightstands(ctx), tables: diningTables(ctx), sofas: sofas(ctx), art: statementArt(ctx), sideboards: sideboards(ctx),
     addedSideboards: addSideboards(ctx), baths: baths(ctx), floors: floors(ctx),
   };
   root.add(group);

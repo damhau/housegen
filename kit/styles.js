@@ -29,6 +29,7 @@ export const ROLES = {
   furnitureTone: "the tone catalogue furniture prefers, per role (dining-chair, coffee-table…): furnish.js FURNITURE_TONES",
   accents: "the accents rooms take, one each, for their catalogue decor and a catalogue bed's duvet: furnish.js ACCENTS",
   models: "a named model drawn as another named model or a catalogue role, per name: furnish.js MODELS and ROLES",
+  statement: "what a living room, a dining room and a main bedroom are remembered by, per use (living, dining, bedroom): statements.js STATEMENTS",
   lamps: "the catalogue lamp a decorative fixture is drawn as, per family: a lamp role (objects.js table-lamp, desk-lamp, floor-lamp, pendant) or \"kit\" (its own shape)",
 };
 
@@ -72,6 +73,7 @@ export const STYLES = {
     sofaDressing: "none",
     furnitureTone: "any",
     accents: "colours",
+    statement: { default: "none", living: "brass-cluster", dining: "brass-globes", bedroom: "brass-ring" },
     models: {},
     lamps: LAMPS,
   },
@@ -91,6 +93,7 @@ export const STYLES = {
     sofaDressing: "olive",
     furnitureTone: { default: "any", "dining-chair": "dark", "coffee-table": "dark", "side-table": "dark", sideboard: "dark" },
     accents: "muted",
+    statement: { default: "none", living: "brass-discs", dining: "brass-globes", bedroom: "brass-ring" },
     // not the oval coffee tables: white and black, they are a nesting pair
     models: { "dining-chair-grey": "dining-chair-black" },
     lamps: LAMPS,
@@ -107,7 +110,7 @@ export const DEFAULT_STYLE = "scandinavian";
  */
 export const FALLBACK = { fixtures: "black", builtIns: "white", fittings: "chrome", wallTile: "white", bathFloor: "tile",
   bedding: "linen", featureWall: "none", handles: "none", rug: "sand", sofaDressing: "none", furnitureTone: "any",
-  accents: "colours",
+  accents: "colours", statement: "none",
   models: {
     "wall-art-gallery": "wall-art", "mirror-round": "mirror", "plant-large": "floor-plant", "plant-leafy-white-pot": "floor-plant",
     "plant-ficus": "pot-plant", "plant-ivy": "pot-plant", "plant-small": "pot-plant", "vase-white": "vase", "vase-dry-branches": { as: "vase", stems: true },
@@ -146,6 +149,9 @@ export function look(role, { room, piece, kind } = {}) {
 /** The house style's own setting of `role` for the room named `room` (src/style.js "rooms"), undefined without one. */
 export const roomLook = (role, room) => house.rooms?.[room]?.[role];
 
+/** The house's own setting of `role` (src/style.js): the room's, else the whole house's; undefined when only the style names one. */
+export const ownLook = (role, room) => house.rooms?.[room]?.[role] ?? house[role];
+
 const _warned = new Set();
 
 /** The `catalogue` entry `role` resolves to (look's options); the fallback's, with a warning, for an unknown name. */
@@ -159,4 +165,4 @@ export function entry(catalogue, role, options = {}) {
   return catalogue[FALLBACK[role]];
 }
 
-export default { ROLES, MAPS, STYLES, DEFAULT_STYLE, FALLBACK, setHouseStyle, styleName, look, roomLook, entry };
+export default { ROLES, MAPS, STYLES, DEFAULT_STYLE, FALLBACK, setHouseStyle, styleName, look, roomLook, ownLook, entry };
