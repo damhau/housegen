@@ -230,13 +230,17 @@ function readScene(root) {
     return { plan, y, height: plan.userData.height ?? 2.5, rooms, walls, doors: [], windows: [] };
   });
   const storeyAt = (y) => storeys.find((s) => y > s.y - 0.3 && y < s.y + s.height - 0.2);
-  const pieces = [], loose = [], dressed = new Set(), soft = [], stairs = [], floors = [];
+  const pieces = [], loose = [], dressed = new Set(), soft = [], stairs = [], inStair = new Set(), floors = [];
   root.traverse((o) => {
     const u = o.userData ?? {};
-    if (STAIR.test(String(o.name ?? "")) && !STAIR.test(String(o.parent?.name ?? ""))) {
+    if (STAIR.test(String(o.name ?? "")) && !inStair.has(o.parent)) {
       const box = new THREE.Box3().setFromObject(o);
-      if (!box.isEmpty()) stairs.push(box);
-    }
+      // a group named after its stairs can hold the whole house: the flights named inside it count, not the group
+      if (!box.isEmpty() && (box.max.x - box.min.x) * (box.max.z - box.min.z) <= STAIR_AREA) {
+        stairs.push(box);
+        inStair.add(o);
+      }
+    } else if (inStair.has(o.parent)) inStair.add(o);
     if (u.kind === "sofaDressing" && u.sofa) dressed.add(u.sofa);
     if (u.kind === "furniture") {
       for (let a = o.parent; a; a = a.parent) if (a.userData?.kind === "furniture") return;
@@ -481,6 +485,7 @@ function modelled(ctx, role, room, at, yaw, opts) {
       // not a piece of furniture of the scene's (the layout audit, the walk's plan): what draws it stays tagged
       const { model: id, catalogue: cid } = p.userData;
       p.userData = { ...(id ? { model: id } : {}), ...(cid ? { catalogue: cid } : {}) };
+      p.traverse((c) => { if (c.userData.kind === "furniture") delete c.userData.kind; }); // its vase's stems
       g.add(p);
     }));
   }
@@ -781,7 +786,86 @@ function overPiece(ctx, s, room, poly, mine) {
   return null;
 }
 
-// a large print or a mirror in the middle of the room's longest bare stretch of wall, BARE long at the least
+/** A floor lamp whose stem rises out of a small loose piece (a basket, a pot) moved to the nearest clear floor beside it. */
+function floorLamps(ctx) {
+  let n = 0;
+  for (const s of ctx.scene.storeys) {
+    for (const { room, poly } of s.rooms) {
+      const here = ctx.scene.pieces.filter((p) => p.room === room && p.storey === s && !p.u.hang && !p.u.flat);
+      for (const p of here) {
+        if (!p.u.fixture || p.type !== "lamp" || p.box.min.y > s.y + 0.1 || p.box.max.y - p.box.min.y < 1.1) continue;
+        const [x0, z0] = p.f.world(0, 0), r = Math.max(0.15, ...(p.u.footprint ?? []).map((v) => v / 2));
+        const small = (q) => q !== p && q.type !== "rug" && !q.u.fixture && q.box.min.y < s.y + 0.1 && q.w <= 0.6 && q.d <= 0.6;
+        if (!here.some((q) => small(q) && hits([x0, z0], 0.001, [q.box.min.x, q.box.min.z, q.box.max.x, q.box.max.z]))) continue;
+        const boxes = ctx.scene.obstacles.filter((o) => o.box !== p.box && o.box.min.y < s.y + s.height - 0.2 && o.box.max.y > s.y)
+          .map((o) => ({ rect: [o.box.min.x, o.box.min.z, o.box.max.x, o.box.max.z], y0: o.box.min.y - s.y, y1: o.box.max.y - s.y }));
+        const low = boxes.filter((b) => b.y0 < 0.5 && b.y1 > 0.03), floor = walkFloor(poly, boxes), areas = walkAreas(floor);
+        const head = [[p.box.min.x, p.box.min.z], [p.box.max.x, p.box.min.z], [p.box.max.x, p.box.max.z], [p.box.min.x, p.box.max.z]].map(([x, z]) => [x - x0, z - z0]);
+        const fits = ([x, z]) => inside([x, z], poly) && poly.every((a, i) => segDist([x, z], a, poly[(i + 1) % poly.length]).d >= r + 0.02)
+          && head.every(([u, v]) => inside([x + u, z + v], poly)) && !low.some((b) => hits([x, z], r + 0.02, b.rect))
+          && !s.doors.some((o) => segDist([x, z], o.a, o.b).d < 0.6) && walkAreas(closed(floor, x, z, r)) <= areas;
+        const spots = steps(-0.8, 0.8, 0.05).flatMap((u) => steps(-0.8, 0.8, 0.05).map((v) => [x0 + u, z0 + v]))
+          .sort((a, b) => Math.hypot(a[0] - x0, a[1] - z0) - Math.hypot(b[0] - x0, b[1] - z0));
+        const spot = spots.find(fits);
+        if (!spot) continue;
+        moveTo(p.o, spot, p.o.getWorldPosition(new THREE.Vector3()).y, 0);
+        p.box.copy(new THREE.Box3().setFromObject(p.o));
+        p.f = frameOf(p.o);
+        p.lb = localBox(p.o, p.f);
+        ctx.boxes.delete(s);
+        n++;
+      }
+    }
+  }
+  return n;
+}
+
+const CONSOLE = [1.1, 0.32, 0.78], CONSOLE_FRONT = 0.6; // width, depth, height; the free floor before it
+
+/** A slim console table: an oak top and a low oak shelf in a square metal frame, its back on z = 0. */
+function consoleTable([w, d, h], metalName) {
+  const g = new THREE.Group(), bar = 0.02, oak = finish.oak(), frame = metal(metalName);
+  mesh(g, new RoundedBoxGeometry(w, 0.028, d, 2, 0.004), oak, [0, h - 0.014, d / 2]);
+  slab(g, [w - 2 * bar, 0.018, d - 2 * bar], [0, 0.16, d / 2], oak);
+  for (const x of [-1, 1]) {
+    for (const z of [bar / 2, d - bar / 2]) slab(g, [bar, h - 0.028, bar], [x * (w - bar) / 2, 0, z], frame);
+    for (const y of [0.14, h - 0.028 - bar]) slab(g, [bar, bar, d - 2 * bar], [x * (w - bar) / 2, y, d / 2], frame);
+  }
+  for (const z of [bar / 2, d - bar / 2]) for (const y of [0.14, h - 0.028 - bar]) slab(g, [w - 2 * bar, bar, bar], [0, y, z], frame);
+  return g;
+}
+
+// whether a console stands clear against the wall at frame `f` (floor level): nothing in its place or right before it,
+// no door or window beside it, no passage closed
+function consoleFits(ctx, s, poly, f) {
+  const [w, d, h] = CONSOLE, boxes = boxesOn(ctx, s);
+  const low = boxes.filter((b) => b.y1 > 0.03 && b.y0 < h + 0.05);
+  const at = (v0, v1) => steps(-w / 2, w / 2, 0.1).flatMap((u) => steps(v0, v1, 0.1).map((v) => f.world(u, v)));
+  const body = at(0.03, d + 0.02);
+  if (!body.every((q) => inside(q, poly) && !low.some((b) => hits(q, 0.03, b.rect)))) return false;
+  if (!at(d + 0.1, d + CONSOLE_FRONT).every((q) => inside(q, poly) && !low.some((b) => hits(q, 0.02, b.rect)))) return false;
+  if ([...s.doors, ...s.windows].some((o) => body.some((q) => segDist(q, o.a, o.b).d < 0.3))) return false;
+  const radiators = ctx.scene.pieces.filter((p) => p.type === "radiator" && p.storey === s).map((p) => p.box);
+  if (radiators.some((b) => body.some((q) => hits(q, 0.15, [b.min.x, b.min.z, b.max.x, b.max.z])))) return false;
+  if (ctx.scene.stairs.some((b) => b.min.y < s.y + 1 && b.max.y > s.y && body.some((q) => hits(q, 0.3, [b.min.x, b.min.z, b.max.x, b.max.z])))) return false;
+  const floor = walkFloor(poly, boxes), [cx, cz] = f.world(0, d / 2);
+  return walkAreas(closed(floor, cx, cz, w / 2)) <= walkAreas(floor);
+}
+
+// the console under a statement mirror, dressed like a sideboard
+function consoleUnder(ctx, s, room, f, spec) {
+  const [w, d, h] = CONSOLE, [x, z] = f.world(0, 0.01);
+  const fy = heightAt(ctx.scene.floors, f.world(0, d / 2), s.y + 1), y = fy != null && Math.abs(fy - s.y) < 0.1 ? fy : s.y;
+  const g = holder(ctx, "console", room, new THREE.Vector3(x, y, z), f.yaw, { name: "console table", furniture: true, footprint: [w, d], height: h });
+  g.add(consoleTable(CONSOLE, spec.finish));
+  const cs = [[-w / 2, 0], [w / 2, 0], [w / 2, d], [-w / 2, d]].map(([u, v]) => f.world(u, v)), xs = cs.map((c) => c[0]), zs = cs.map((c) => c[1]);
+  boxesOn(ctx, s).push({ rect: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)], y0: 0, y1: h });
+  const lb = new THREE.Box3(new THREE.Vector3(-w / 2, 0, 0), new THREE.Vector3(w / 2, h, d));
+  dressBoard(ctx, { room, f: frameAt(x, y, z, f.yaw), lb, w }, y + h, [], `${room.name}|console`);
+}
+
+// a large print or a mirror in the middle of the room's longest bare stretch of wall, BARE long at the least; a mirror
+// goes where a console stands under it, when one fits along that stretch
 function onBareWall(ctx, s, room, poly, spec) {
   const e = spec.wall === "print" ? spareArt([ctx.root, ctx.group], room.use, { wide: true }) : null;
   if (spec.wall === "print" && !e) return null;
@@ -796,8 +880,8 @@ function onBareWall(ctx, s, room, poly, spec) {
     const yaw = Math.atan2(n[0], n[1]);
     let run = [];
     const close = () => {
-      const long = run.length ? run.at(-1) - run[0] + w : 0;
-      if (long >= BARE && (!best || long > best.long + 1e-6)) best = { long, k: (run[0] + run.at(-1)) / 2, a, t, yaw };
+      const long = run.length ? run.at(-1) - run[0] + w : 0, mid = (run[0] + run.at(-1)) / 2;
+      if (long >= BARE && (!best || long > best.long + 1e-6)) best = { long, k: mid, run: [...run].sort((p, q) => Math.abs(p - mid) - Math.abs(q - mid)), a, t, yaw };
       run = [];
     };
     for (const k of steps(w / 2 + 0.1, len - w / 2 - 0.1, 0.15)) {
@@ -808,6 +892,14 @@ function onBareWall(ctx, s, room, poly, spec) {
     close();
   });
   if (!best) return null;
+  if (!e) {
+    const foot = (k) => frameAt(best.a[0] + best.t[0] * k, s.y, best.a[1] + best.t[1] * k, best.yaw);
+    const k = best.run.find((q) => consoleFits(ctx, s, poly, foot(q)));
+    if (k != null) {
+      best.k = k;
+      consoleUnder(ctx, s, room, foot(k), spec);
+    }
+  }
   const [x, z] = frameAt(best.a[0] + best.t[0] * best.k, y0, best.a[1] + best.t[1] * best.k, best.yaw).world(0, 0.022);
   const at = new THREE.Vector3(x, y0, z);
   return e ? hangPrint(ctx, room, e, 1.2, at, best.yaw) : hang(ctx, "mirror", room, roundMirror(w, spec.finish), [w, h], at, best.yaw);
@@ -871,12 +963,12 @@ function dressBoard(ctx, p, top, items, slot) {
   const at = (u, v, y = top + 0.001) => { const [x, z] = p.f.world(u, v); return new THREE.Vector3(x, y, z); };
   const taken = [...items];
   const room = (u, v, r) => free(taken, [u, v], r) && Math.abs(u - cu) <= L / 2 - r * 0.6;
-  const tall = [cu + e * (L / 2 - 0.3), cv - 0.04], books = [cu - e * (L / 2 - 0.36), cv + 0.06], mid = [cu - e * (L / 2 - 0.66), cv - 0.05];
+  const tall = [cu + e * (L / 2 - 0.3), Math.max(cv - 0.04, p.lb.min.z + 0.18)], books = [cu - e * (L / 2 - 0.36), cv + 0.06], mid = [cu - e * (L / 2 - 0.66), cv - 0.05];
   const lean = L >= 1.2 ? leaning(ctx, p, top, items, cu - e * L * 0.12) : null;
   if (lean) taken.push(lean);
   if (room(...tall, 0.14)) {
     if (choose(["plant", "branches", "branches"], `${slot}|tall`) === "plant") modelled(ctx, "pot-plant", p.room, at(...tall), 20 * DEG, { height: 0.55 });
-    else modelled(ctx, "vase", p.room, at(...tall), 0, { height: 0.3, stems: true });
+    else modelled(ctx, "vase", p.room, at(...tall), 0, { height: 0.3, stems: true, spread: 2 * (tall[1] - p.lb.min.z) }); // clear of the wall
     taken.push({ rect: [tall[0] - 0.14, tall[1] - 0.14, tall[0] + 0.14, tall[1] + 0.14] });
   }
   if (room(...books, 0.15)) {
@@ -896,7 +988,7 @@ const LIVING = /living|dining/;
 const STORAGE = /chest|lowboard|credenza|storage/i;
 const BOARD = { length: [1.0, 2.1], depth: [0.25, 0.6], height: [0.55, 1.0] }; // style.py sideboard's fit
 const BOARD_FRONT = 0.9; // free floor before it (layout.js RULES.storageFront)
-const STAIR = /stair|escalier|treppe/i;
+const STAIR = /stair|escalier|treppe/i, STAIR_AREA = 14; // m² of the largest flight with its landing
 
 const steps = (lo, hi, step) => {
   const n = Math.max(1, Math.ceil((hi - lo) / step - 1e-9));
@@ -1347,7 +1439,7 @@ function towelBar(ctx, s, room, poly, boxes, wet) {
 /**
  * Dress the rooms of the scene under `root` (see the top of this file): one group added as `root`'s last child, its
  * catalogue pieces loading before the first picture (track; in Node, the kit's tests, the holders stay empty).
- * Returns { pieces, rehung, nightstands, tables, sofas, sideboards, addedSideboards, art, floors, baths }.
+ * Returns { pieces, floorLamps, rehung, nightstands, tables, sofas, sideboards, addedSideboards, art, floors, baths }.
  */
 export function dressRooms(root) {
   const scene = readScene(root);
@@ -1359,7 +1451,7 @@ export function dressRooms(root) {
   const ctx = { root, scene, group, count: 0, taken: [], boxes: new Map(), yaw0: frameOf(root).yaw,
     statements: statementRooms(root), hung: [], toGroup: (v) => v.clone().applyMatrix4(inv) };
   const done = {
-    rehung: rehang(ctx), nightstands: nightstands(ctx), tables: diningTables(ctx), sofas: sofas(ctx), art: statementArt(ctx), sideboards: sideboards(ctx),
+    floorLamps: floorLamps(ctx), rehung: rehang(ctx), nightstands: nightstands(ctx), tables: diningTables(ctx), sofas: sofas(ctx), art: statementArt(ctx), sideboards: sideboards(ctx),
     addedSideboards: addSideboards(ctx), baths: baths(ctx), floors: floors(ctx),
   };
   root.add(group);

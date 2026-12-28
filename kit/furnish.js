@@ -1394,25 +1394,66 @@ async function pottedPlant(role, { height, room, spread } = {}) {
   return piece(new THREE.Group(), role, 0, 0);
 }
 
+/** Give a cloth's grid (nx × nz cells) its thickness, a round hem, and `fringe` metres of strands along its front end. */
+function hem(pos, uv, idx, nx, nz, thick, fringe) {
+  const n = (nx + 1) * (nz + 1), at = (k) => new THREE.Vector3(pos[3 * k], pos[3 * k + 1], pos[3 * k + 2]);
+  const normals = Array.from({ length: n }, (_, k) => {
+    const i = k % (nx + 1), j = Math.floor(k / (nx + 1));
+    const du = at(j * (nx + 1) + Math.min(nx, i + 1)).sub(at(j * (nx + 1) + Math.max(0, i - 1)));
+    const dv = at(Math.min(nz, j + 1) * (nx + 1) + i).sub(at(Math.max(0, j - 1) * (nx + 1) + i));
+    return dv.cross(du).normalize();
+  });
+  const push = (p, k) => { pos.push(p.x, p.y, p.z); uv.push(uv[2 * k], uv[2 * k + 1]); return pos.length / 3 - 1; };
+  const under = normals.map((d, k) => push(at(k).addScaledVector(d, -thick), k));
+  for (let q = 0, top = idx.length; q < top; q += 3) idx.push(under[idx[q]], under[idx[q + 2]], under[idx[q + 1]]);
+  const rim = [];
+  for (let i = 0; i < nx; i++) rim.push(i);
+  for (let j = 0; j < nz; j++) rim.push(j * (nx + 1) + nx);
+  for (let i = nx; i > 0; i--) rim.push(nz * (nx + 1) + i);
+  for (let j = nz; j > 0; j--) rim.push(j * (nx + 1));
+  const centre = at(Math.floor(nz / 2) * (nx + 1) + nx / 2);
+  const round = rim.map((k) => {
+    const i = k % (nx + 1), j = Math.floor(k / (nx + 1));
+    const inwards = at(Math.min(nz - 1, Math.max(1, j)) * (nx + 1) + Math.min(nx - 1, Math.max(1, i)));
+    const out = at(k).sub(inwards.distanceTo(at(k)) > 1e-6 ? inwards : centre).normalize();
+    return push(at(k).addScaledVector(normals[k], -thick / 2).addScaledVector(out, thick / 2), k);
+  });
+  rim.forEach((k, r) => {
+    const r1 = (r + 1) % rim.length, l = rim[r1];
+    idx.push(k, l, round[r], l, round[r1], round[r], round[r], round[r1], under[k], round[r1], under[l], under[k]);
+  });
+  if (!fringe) return;
+  for (let i = 0; i <= nx; i++) {
+    const k = nz * (nx + 1) + i, a = at(k).addScaledVector(normals[k], -thick / 2), r = 0.0022;
+    const sway = 0.006 * Math.sin(i * 2.7), long = fringe * (0.88 + 0.12 * Math.sin(i * 5.1));
+    const ring = (y, x, s) => [0, 1, 2].map((e) => push(new THREE.Vector3(a.x + x + s * Math.cos(e * 2.094), a.y - y, a.z + s * Math.sin(e * 2.094)), k));
+    const [up, low] = [ring(-0.004, 0, r), ring(long, sway, r * 1.3)];
+    for (let e = 0; e < 3; e++) idx.push(up[e], up[(e + 1) % 3], low[e], up[(e + 1) % 3], low[(e + 1) % 3], low[e]);
+  }
+}
+
 /**
  * A cloth draped over a bed (the interior pilot's): a sheet `width` wide from z0 to z1 at height `y`, falling `side`
  * at its sides and `foot` at its far end, with a little waviness.
  */
 const FALL = { span: 0.075, power: 1.3 };
-function drape(width, z0, z1, y, material, { side = 0.17, foot = 0.14, wave = 1 } = {}) {
+function drape(width, z0, z1, y, material, { side = 0.17, foot = 0.14, wave = 1, thick = 0, fringe = 0 } = {}) {
   const nx = 48, nz = 44, pos = [], uv = [], idx = [];
   for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
     const u = i / nx, v = j / nz, x = (u - 0.5) * width, z = z0 + v * (z1 - z0);
     const s = Math.pow(Math.max(0, (Math.abs(u - 0.5) - 0.425) / 0.075), 1.3);
     const f = Math.pow(Math.max(0, (v - 1 + FALL.span) / FALL.span), FALL.power);
     const waves = wave * (0.007 * Math.sin(x * 31 + z * 8) + 0.009 * Math.sin(x * 13 - z * 16));
-    pos.push(x, y + waves - side * s - foot * f, z);
+    // a thick cloth's hanging end falls in soft folds, outwards only
+    const fold = thick ? 0.006 * Math.min(1, f) * (1 + Math.sin(x * 38 + 0.8 * Math.sin(x * 11))) : 0;
+    pos.push(x, y + waves - side * s - foot * f, z + fold);
     uv.push(u * width, v * (z1 - z0));
   }
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
     const a = j * (nx + 1) + i, b = a + nx + 1;
     idx.push(a, b, a + 1, b, b + 1, a + 1);
   }
+  if (thick) hem(pos, uv, idx, nx, nz, thick, fringe);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
@@ -1548,6 +1589,8 @@ export function measureSofa(sofa) {
   return { toWorld, box, floorY: box.min.y, seatY, backZ, frontZ, mid, left, right, arms, down, seatAt, taken, face };
 }
 
+const THROW = 0.008; // a wool throw's thickness
+
 /**
  * A sofa dressed (`dress`: a SOFA_DRESSINGS entry): cushions leaning on its back and a throw over the front of its
  * seat, where rays cast at the sofa find its seat, the face of its back, its arms and the seat's front (measureSofa).
@@ -1587,7 +1630,7 @@ export function dressSofa(sofa, dress) {
           if (z != null && z < frontZ + 0.12) z1 = Math.max(z1, z + 0.012 + inset);
         }
       }
-      const cloth = drape(tw, z0, z1, ty, finish.weave(dress.throw), { side: 0.015, foot, wave: 0.6 });
+      const cloth = drape(tw, z0, z1, ty + THROW, finish.wool(dress.throw), { side: 0.015, foot, wave: 0.6, thick: THROW, fringe: 0.05 });
       cloth.position.x = tx;
       g.add(cloth);
     }

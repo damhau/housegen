@@ -565,3 +565,59 @@ test("a statement room's longest bare wall takes a round mirror or a print, clea
     });
   }
 });
+
+test("a statement mirror hangs over a console where one fits: against the wall, clear of the furniture, doors and stairs (#119)", () => {
+  const build = (extra) => {
+    globalThis.__housekitSeed = "dress";
+    resetObjects();
+    setHouseStyle({ statement: { default: "none", living: "brass-discs" } });
+    const { root } = flat();
+    extra?.(root);
+    dressRooms(root);
+    const [console_] = held(root, (u) => u.dressing === "console"), [mirror] = held(root, (u) => u.dressing === "mirror");
+    return { root, console_, mirror };
+  };
+  const { root, console_, mirror } = build();
+  assert.ok(console_, "a console");
+  const c = new THREE.Box3().setFromObject(console_), m = new THREE.Box3().setFromObject(mirror);
+  assert.ok(m.min.y > c.max.y + 0.1, "the mirror clears its top");
+  const mid = (b) => b.getCenter(new THREE.Vector3());
+  assert.ok(Math.hypot(mid(c).x - mid(m).x, mid(c).z - mid(m).z) < 0.25, "the mirror is centred on it");
+  root.traverse((o) => {
+    if (o.userData?.kind !== "furniture" || o.userData.dressing || o.userData.hang || /rug/i.test(o.userData.name ?? "")) return;
+    assert.ok(!new THREE.Box3().setFromObject(o).intersectsBox(c), `clear of ${o.userData.name}`);
+  });
+  const shell = (name, size, at) => (r) => {
+    const g = new THREE.Group();
+    g.name = name;
+    const box = new THREE.Mesh(new THREE.BoxGeometry(...size));
+    box.position.set(...at);
+    g.add(box);
+    r.add(g);
+  };
+  assert.ok(build(shell("house with stairs", [12, 5, 10], [5, 2.5, 4])).console_, "a whole house named after its stairs blocks nothing");
+  const p = mid(c), again = build(shell("stair", [3.2, 1, 3.2], [p.x, 0.5, p.z])).console_;
+  assert.ok(!again || !new THREE.Box3().setFromObject(again).containsPoint(p), "never in a stair's way");
+});
+
+test("a floor lamp standing in a basket is moved beside it; one standing free stays (#119)", () => {
+  const build = (off) => {
+    globalThis.__housekitSeed = "dress";
+    const { root } = flat();
+    const basket = fx.laundryBasket({ diameter: 0.28, height: 0.38 }), lamp = fx.fixture("globeFloorLamp");
+    basket.position.set(9.6, 0, 7.6);
+    lamp.position.set(9.6 - off, 0, 7.6);
+    root.add(basket, lamp);
+    root.updateMatrixWorld(true);
+    return { done: dressRooms(root), basket: new THREE.Box3().setFromObject(basket), lamp: at(lamp), foot: lamp.userData.footprint[0] / 2 };
+  };
+  const { done, basket, lamp, foot } = build(0.05);
+  assert.equal(done.floorLamps, 1);
+  const gap = Math.hypot(Math.max(basket.min.x - lamp.x, 0, lamp.x - basket.max.x), Math.max(basket.min.z - lamp.z, 0, lamp.z - basket.max.z));
+  assert.ok(gap >= foot, `its foot clears the basket: ${gap.toFixed(2)}`);
+  assert.ok(gap < 0.4, "beside it");
+  assert.ok(lamp.x < 10 && lamp.z < 8 && lamp.y === 0, "on the room's floor");
+  const free = build(0.6);
+  assert.equal(free.done.floorLamps, 0);
+  assert.ok(Math.abs(free.lamp.x - 9.0) < 1e-9, "a free lamp stays");
+});
