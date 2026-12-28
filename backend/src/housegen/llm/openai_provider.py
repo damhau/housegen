@@ -18,6 +18,7 @@ from typing import Any, cast
 import openai
 
 from housegen.core.exceptions import LLMError
+from housegen.llm.retry import LLMOverloadedError, retry_overload
 from housegen.llm.types import (
     Completion,
     ImagePart,
@@ -129,6 +130,30 @@ def is_language_model(model_id: str) -> bool:
     return model_id.startswith("gpt-") or re.match(r"^o\d", model_id) is not None
 
 
+# error codes of a request that can pass later. Not insufficient_quota, also a 429: waiting does not
+# fill an account
+_OVERLOAD_CODES = {
+    "server_is_overloaded",
+    "server_overloaded",
+    "overloaded",
+    "overloaded_error",
+    "slow_down",
+    "service_unavailable",
+    "server_error",
+    "rate_limit_exceeded",
+}
+
+
+def is_overload(code: str | None, message: str, status: int | None = None) -> bool:
+    if code == "insufficient_quota":
+        return False
+    return (
+        code in _OVERLOAD_CODES
+        or "overloaded" in message.lower()
+        or (status is not None and (status == 429 or status >= 500))
+    )
+
+
 def _tool_defs(tools: list[ToolSpec]) -> list[dict[str, Any]]:
     """The tools as Responses API function tools (the same specs as Anthropic's)."""
     return [
@@ -162,6 +187,7 @@ class OpenAIProvider:
         models.sort(key=lambda m: m.created_at.timestamp() if m.created_at else 0, reverse=True)
         return models
 
+    @retry_overload
     async def complete(
         self,
         *,
@@ -255,16 +281,23 @@ class OpenAIProvider:
                     elif t == "response.reasoning_summary_text.done":
                         await on_progress(ProgressEvent(kind="thought", text="\n\n"))
                 resp: Any = terminal if terminal is not None else await stream.get_final_response()
-        except openai.APIStatusError as e:
-            logger.exception("llm.openai.failed", extra={"model": model, "status": e.status_code})
-            raise LLMError(f"OpenAI API error {e.status_code}: {e.message}") from e
         except openai.APIConnectionError as e:
             logger.exception("llm.openai.connection_failed", extra={"model": model})
             raise LLMError(f"OpenAI connection error: {e}") from e
+        except openai.APIError as e:
+            # an error event in the middle of the stream is a plain APIError, without a status
+            status = e.status_code if isinstance(e, openai.APIStatusError) else None
+            detail = f"OpenAI API error{f' {status}' if status else ''}: {e.message}"
+            if is_overload(e.code, e.message, status):
+                raise LLMOverloadedError(detail) from e
+            logger.exception("llm.openai.failed", extra={"model": model, "status": status})
+            raise LLMError(detail) from e
 
         if resp.status == "failed":
             err = resp.error
             detail = f"{err.code}: {err.message}" if err is not None else "unknown error"
+            if err is not None and is_overload(err.code, err.message):
+                raise LLMOverloadedError(f"OpenAI response failed: {detail}")
             logger.error("llm.openai.response_failed", extra={"model": model, "detail": detail})
             raise LLMError(f"OpenAI response failed: {detail}")
         if resp.status == "incomplete":

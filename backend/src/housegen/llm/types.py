@@ -132,7 +132,8 @@ class ProgressEvent(BaseModel):
     """Streaming progress from a provider while a completion is in flight."""
 
     kind: Literal["phase", "text", "thought", "tokens"]
-    phase: Literal["thinking", "writing", "tool_call"] | None = None
+    # waiting: the provider is overloaded, the request goes out again shortly
+    phase: Literal["thinking", "writing", "tool_call", "waiting"] | None = None
     tool_name: str | None = None
     text: str | None = None  # text delta (kind == "text") or reasoning-summary delta ("thought")
     output_tokens: int | None = None  # exact cumulative count when the provider reports it

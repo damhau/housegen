@@ -9,7 +9,7 @@ export type JobEvent = JobEventOut
 export interface LlmProgress {
   role: "analyst" | "builder" | "critic" | string
   step: number | null
-  phase: "thinking" | "writing" | "tool_call" | string
+  phase: "thinking" | "writing" | "tool_call" | "waiting" | string
   tool_name: string | null
   output_tokens: number
   estimated: boolean

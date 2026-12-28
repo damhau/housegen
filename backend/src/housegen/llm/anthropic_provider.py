@@ -7,6 +7,7 @@ from typing import Any, cast
 import anthropic
 
 from housegen.core.exceptions import LLMError
+from housegen.llm.retry import LLMOverloadedError, retry_overload
 from housegen.llm.types import (
     Completion,
     ImagePart,
@@ -110,6 +111,7 @@ class AnthropicProvider:
         models.sort(key=lambda m: m.created_at.timestamp() if m.created_at else 0, reverse=True)
         return models
 
+    @retry_overload
     async def complete(
         self,
         *,
@@ -203,6 +205,9 @@ class AnthropicProvider:
                         )
                 resp = await stream.get_final_message()
         except anthropic.APIStatusError as e:
+            # an error event in the middle of the stream carries the stream's own status, 200
+            if e.status_code == 429 or e.status_code >= 500 or "overloaded_error" in str(e.body):
+                raise LLMOverloadedError(f"Anthropic API error {e.status_code}: {e.message}") from e
             logger.exception(
                 "llm.anthropic.failed", extra={"model": model, "status": e.status_code}
             )

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react"
-import { Brain, Eye, Hammer, PenLine, ScanSearch, Wrench } from "lucide-react"
+import { Brain, Eye, Hammer, Hourglass, PenLine, ScanSearch, Wrench } from "lucide-react"
 import type { LlmProgress } from "@/hooks/useJobStream"
 import { cn } from "@/lib/utils"
 
@@ -59,6 +59,9 @@ export function LiveStatus({
   } else if (progress.phase === "tool_call") {
     phaseLabel = `calling ${progress.tool_name ?? "a tool"}…`
     Icon = Wrench
+  } else if (progress.phase === "waiting") {
+    phaseLabel = "the model's servers are overloaded, trying again shortly…"
+    Icon = Hourglass
   }
   const RoleIcon = progress.role === "critic" ? Eye : progress.role === "intake" ? ScanSearch : Hammer
   const thought = liveThought.trim()
