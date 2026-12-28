@@ -56,6 +56,7 @@ class RenderOut(BaseModel):
     duration_ms: int
     gl: str | None  # the WebGL renderer that drew it
     report: dict[str, Any] | None = None  # window.__house.report: rooms, plan-section framings
+    files: list[str] = []  # the kit's files the page asked for
     reused: bool = False  # drawn on a page a previous call left open
 
 
@@ -121,5 +122,6 @@ async def render(inp: RenderIn) -> RenderOut:
         report=res.report,
         duration_ms=res.duration_ms,
         gl=renderer.gl,
+        files=res.files,
         reused=res.reused,
     )

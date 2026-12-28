@@ -5,7 +5,6 @@ import json
 import logging
 import secrets
 import shutil
-import zipfile
 from collections.abc import AsyncIterator
 from functools import partial
 from pathlib import Path
@@ -13,11 +12,12 @@ from typing import Annotated
 
 import anyio
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image, ImageOps
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
+from starlette.background import BackgroundTask
 
 from housegen.accounts.dependencies import ApiCaller, CurrentAccess
 from housegen.agent import pipeline
@@ -31,6 +31,7 @@ from housegen.jobs import pictures as job_pictures
 from housegen.jobs.manager import job_manager
 from housegen.limits import service as limits
 from housegen.projects import crud
+from housegen.projects.export import scene_assets, write_scene_zip
 from housegen.projects.models import ChatMessage, Job, Project
 from housegen.projects.schemas import (
     ChatMessageOut,
@@ -55,7 +56,7 @@ from housegen.projects.schemas import (
 )
 from housegen.projects.storage import ProjectStorage
 from housegen.projects.style import STYLES, Style, read_style, style_state
-from housegen.render.kits import kit_dir, kit_with, requested_kit, seed_page
+from housegen.render.kits import kit_dir, kit_with, requested_kit, viewer_kit
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -824,40 +825,23 @@ async def scene_files(
     )
 
 
-@router.get("/{project_id}/export", response_class=StreamingResponse, include_in_schema=False)
+@router.get("/{project_id}/export", response_class=FileResponse, include_in_schema=False)
 async def export_zip(
     session: DbSession, project_id: str, version: int | None = None
-) -> StreamingResponse:
-    """Zip of a self-contained scene (index.html + src + kit + three.js) that runs from any static server."""
+) -> FileResponse:
+    """Zip of a self-contained scene (page, modules, the viewer's renderer, three.js, the models and
+    textures this house uses) that runs from any static server. Waits for a load of the scene."""
     project = await crud.get_project(session, project_id)
     st = ProjectStorage(project_id)
     base = st.scene_dir if version is None else st.versions_dir / str(version)
     if not base.exists():
         raise NotFoundError("version not found")
-    kit = st.settings.KIT_DIR
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        html = (
-            (base / "index.html")
-            .read_text(encoding="utf-8")
-            .replace('"/kit/', '"./kit/')
-            .replace('"./src/', '"./src/')
-        )
-        z.writestr("index.html", seed_page(html, project_id))
-        for p in (base / "src").rglob("*.js"):
-            z.write(p, f"src/{p.relative_to(base / 'src')}")
-        # every kit module (the runtime imports its neighbours: finishes, plan2d; scenes import interior, furnish…)
-        for p in sorted(kit.glob("*.js")):
-            z.write(p, f"kit/{p.name}")
-        three = kit / "node_modules" / "three"
-        z.write(three / "build" / "three.module.js", "kit/vendor/three/build/three.module.js")
-        z.write(three / "build" / "three.core.js", "kit/vendor/three/build/three.core.js")
-        for p in (three / "examples" / "jsm").rglob("*.js"):
-            z.write(p, f"kit/vendor/three/examples/jsm/{p.relative_to(three / 'examples' / 'jsm')}")
-    buf.seek(0)
-    name = f"{project.name.replace(' ', '_')}-v{version or project.current_version}.zip"
-    return StreamingResponse(
-        buf,
+    kit = viewer_kit()
+    assets = await scene_assets(st, version, kit)
+    path = await anyio.to_thread.run_sync(write_scene_zip, st, version, kit, assets)
+    return FileResponse(
+        path,
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        filename=f"{project.name.replace(' ', '_')}-v{version or project.current_version}.zip",
+        background=BackgroundTask(path.unlink, missing_ok=True),
     )

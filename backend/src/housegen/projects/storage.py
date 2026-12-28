@@ -25,6 +25,7 @@ import pymupdf
 
 from housegen.core.config import get_settings
 from housegen.projects.schemas import STANDARD_VIEWS
+from housegen.render.kits import DEV
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,13 @@ class ProjectStorage:
         if version is None:
             return f"/scenes/{self.project_id}/scene/index.html"
         return f"/scenes/{self.project_id}/versions/{version}/index.html"
+
+    def page_url(self, kit: str, version: int | None = None) -> str:
+        """The scene page a render loads: the working copy's, or a version's. Its `rev` lets the
+        renderer draw on a page it left open (#72); the kit's own working copy can change under a
+        page without the project's files saying so, so it gets none."""
+        url = f"{self.settings.render_base_url}{self.scene_url(version)}?kit={kit}"
+        return url if kit == DEV else f"{url}&rev={self.scene_revision(version)}"
 
     def version_kit(self, version: int) -> str | None:
         """The renderer snapshot a version's pictures were drawn with (None before 2026-09-12)."""

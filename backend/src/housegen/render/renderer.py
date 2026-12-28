@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from PIL import Image
 from playwright.async_api import (
@@ -43,6 +43,8 @@ class RenderResult:
     # what the runtime reports about the scene (window.__house.report): the rooms of its floor
     # plans and the framing of each storey's plan-section view; None from an older kit
     report: dict[str, Any] | None = None
+    # the kit's files the page asked for ("/kit/assets/…"): what an export of the scene needs (#128)
+    files: list[str] = field(default_factory=list)
     duration_ms: int = 0
     reused: bool = False  # drawn on a page a previous render left open
 
@@ -108,6 +110,12 @@ def _keep_console(console: list[str], m: ConsoleMessage) -> None:
         console.append(line)
 
 
+def _keep_file(files: set[str], url: str) -> None:
+    path = unquote(urlsplit(url).path)
+    if path.startswith("/kit/"):
+        files.add(path)
+
+
 async def present_token(context: BrowserContext, url: str, token: str) -> None:
     """The app's scene pages need a session or a token (#105): the token as a cookie of the
     scene URL's host, so the page's requests to the app carry it and those to any other host
@@ -170,6 +178,7 @@ class ScenePage:
     console: list[str] = field(default_factory=list)
     audit: list[str] = field(default_factory=list)
     report: dict[str, Any] | None = None
+    files: set[str] = field(default_factory=set)
 
     def serves(
         self, key: SceneKey | None, views: list[str], quality: str, camera: dict[str, float]
@@ -458,6 +467,7 @@ class Renderer:
         page = scene.page
         page.on("console", lambda m: _keep_console(scene.console, m))
         page.on("pageerror", lambda e: scene.errors.append(f"pageerror: {e}"))
+        page.on("request", lambda r: _keep_file(scene.files, r.url))
         sep = "&" if "?" in scene_url else "?"
         url = f"{scene_url}{sep}headless=1&quality={scene.quality}&view={first_view}&w={s.RENDER_WIDTH}&h={s.RENDER_HEIGHT}&t={int(time.time())}"
         for k, v in scene.camera.items():
@@ -510,6 +520,7 @@ class Renderer:
         js_errors = await page.evaluate("() => (window.__house && window.__house.errors) || []")
         result.errors = list(dict.fromkeys([*scene.errors, *(str(e) for e in js_errors), *failed]))
         result.console = list(scene.console)
+        result.files = sorted(scene.files)
         return result
 
 

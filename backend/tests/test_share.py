@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import io
 import shutil
-import zipfile
 from pathlib import Path
 
 import pytest
@@ -121,7 +119,7 @@ async def test_share_create_is_idempotent_pins_and_revokes(client: AsyncClient) 
 
 async def test_a_shared_page_draws_with_the_viewers_catalogue_seed(client: AsyncClient) -> None:
     # the kit seeds its catalogue picks from scenes/<project>/ in the page's path, which a share
-    # link's page and an exported scene do not have (#117)
+    # link's page does not have (#117)
     pid = await _project(client)
     st = ProjectStorage(pid)
     template = get_settings().KIT_DIR / "template" / "index.html"
@@ -143,10 +141,6 @@ async def test_a_shared_page_draws_with_the_viewers_catalogue_seed(client: Async
         assert r.text.count(seed) == 1, path
         # a classic script in the head: set before the page's modules run
         assert r.text.index(seed) < r.text.index("</head>") < r.text.index('type="module"'), path
-    r = await client.get(f"/api/v1/projects/{pid}/export?version=1")
-    assert r.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-        assert seed in z.read("index.html").decode()
     assert "__housekitSeed" not in (st.versions_dir / "1" / "index.html").read_text()
 
 

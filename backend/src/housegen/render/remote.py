@@ -70,6 +70,7 @@ class RemoteRenderer:
             merged.console += part.console
             merged.audit += part.audit
             merged.report = merged.report or part.report
+            merged.files = sorted({*merged.files, *part.files})
             merged.duration_ms += part.duration_ms
         return merged
 
@@ -106,6 +107,7 @@ class RemoteRenderer:
             console=[str(c) for c in data.get("console", [])],
             audit=[str(a) for a in data.get("audit", [])],
             report=data.get("report") if isinstance(data.get("report"), dict) else None,
+            files=[str(f) for f in data.get("files", [])],
             reused=bool(data.get("reused")),
         )
         for view, b64 in data.get("images", {}).items():
