@@ -1,6 +1,6 @@
 {
   "pinned": "2026-09-12-baseline",
-  "viewer": "2026-12-27-v50",
+  "viewer": "2026-12-28-v54",
   "versions": [
     {
       "name": "2026-09-12-baseline",
@@ -275,7 +275,7 @@
     {
       "name": "2026-12-28-v54",
       "date": "2026-12-28",
-      "note": "v53 with the three faults the blind judges still named in the living room photo repaired (#119). A statement mirror hangs over a slim console table in the style's metal, dressed like a sideboard, where one stands clear of the furniture, doors, windows, radiators, stairs and ways through (kit/dressing.js consoleUnder). A sofa's throw is a wool cloth with a thickness, soft folds and a fringe (kit/furnish.js hem). A floor lamp whose stem rises out of a basket or a pot is moved beside it at load. A vase's branches on a sideboard stay clear of the wall; a group named after its stairs that holds the whole house no longer keeps every sideboard out. Montelly version 33: a console in the living room, its lamp 30 cm to the side. Not the viewer's default. Not pinned."
+      "note": "v53 with the three faults the blind judges still named in the living room photo repaired (#119). A statement mirror hangs over a slim console table in the style's metal, dressed like a sideboard, where one stands clear of the furniture, doors, windows, radiators, stairs and ways through (kit/dressing.js consoleUnder). A sofa's throw is a wool cloth with a thickness, soft folds and a fringe (kit/furnish.js hem). A floor lamp whose stem rises out of a basket or a pot is moved beside it at load. A vase's branches on a sideboard stay clear of the wall; a group named after its stairs that holds the whole house no longer keeps every sideboard out. Montelly version 33: a console in the living room, its lamp 30 cm to the side. The viewer's default, chosen by the owner. Not pinned."
     }
   ]
 }
