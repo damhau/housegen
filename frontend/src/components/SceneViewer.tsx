@@ -9,6 +9,7 @@ import type { QuantitiesReply } from "@/components/report/types"
 import { SceneLoader } from "@/components/SceneLoader"
 import { SunPanel } from "@/components/SunPanel"
 import { SurroundingsDialog, type SceneOutline } from "@/components/SurroundingsDialog"
+import { roofGrid } from "@/lib/roofs"
 import { Button } from "@/components/ui/button"
 import type { SceneLoading } from "@/lib/loadProgress"
 import { cn } from "@/lib/utils"
@@ -221,12 +222,13 @@ export function SceneViewer({
   const kits = kitsQuery.data?.kits ?? []
   const kitsKnown = fixedKit !== undefined || !kitsQuery.isLoading
   const kitA = kit ?? fixedKit ?? kitsQuery.data?.latest ?? null
+  // debug=1 hands out the page's scene, which the surroundings dialog reads the roofs from (lib/roofs.ts)
   const frameSrc = (name: string | null) =>
     sceneUrl === null
       ? null
       : `${sceneUrl}?${lookQuery(look)}&view=southeast${name ? `&kit=${encodeURIComponent(name)}` : ""}${
           look !== "fast" && ctxUrl ? `&context=${encodeURIComponent(ctxUrl)}&cv=${encodeURIComponent(ctxKey)}` : ""
-        }&r=${reloadKey ?? ""}`
+        }${projectId ? "&debug=1" : ""}&r=${reloadKey ?? ""}`
   // wait for the renderer list so the first load is already the right renderer
   // and for the surroundings, so the page loads once with them (not once without, then again)
   const ctxKnown = !projectId || !surroundings.isLoading
@@ -364,6 +366,7 @@ export function SceneViewer({
   const postToScene = useCallback((message: Record<string, unknown>) => ref.current?.contentWindow?.postMessage(message, "*"), [])
   const requestPlan = useCallback((index: number, furnished: boolean) => ask<PlanReply>("house:plan2d", { index, furnished }), [ask])
   const requestOutline = useCallback(() => ask<SceneOutline>("house:outline"), [ask])
+  const readRoofs = useCallback((walls: SceneOutline["walls"]) => roofGrid(ref.current?.contentWindow, walls), [])
   // the measures draw height maps: a minute on a machine without a GPU
   const requestQuantities = useCallback(() => ask<QuantitiesReply>("house:quantities", {}, 120000), [ask])
 
@@ -720,6 +723,7 @@ export function SceneViewer({
         <SurroundingsDialog
           projectId={projectId}
           requestOutline={requestOutline}
+          readRoofs={readRoofs}
           onChanged={() => {
             if (look === "fast") setLook("final")
           }}

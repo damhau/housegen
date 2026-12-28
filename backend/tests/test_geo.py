@@ -343,6 +343,13 @@ async def test_fetch_align_and_share_the_surroundings(client: AsyncClient, tmp_p
     assert (await client.get(f"/api/v1/projects/{pid}/surroundings")).json()["exists"] is False
 
 
+async def test_a_house_is_placed_only_on_surroundings(client: AsyncClient) -> None:
+    pid = (await client.post("/api/v1/projects", data={"name": "Place"}, files={"plans": ("p.pdf", b"%PDF-1.4", "application/pdf")})).json()  # fmt: skip
+    url = f"/api/v1/projects/{pid.get('id')}/surroundings/placement"
+    r = await client.post(url, json={"x0": 0, "z0": 0, "nx": 2, "heights": [3, None]})
+    assert r.status_code == 404
+
+
 async def test_the_far_landscape_joins_the_surveyed_ground_and_drops_with_the_earth(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

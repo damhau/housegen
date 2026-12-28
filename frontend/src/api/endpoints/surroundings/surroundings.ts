@@ -28,6 +28,8 @@ import type {
   FetchIn,
   HTTPValidationError,
   PlaceOut,
+  PlacementOut,
+  RoofsIn,
   SearchPlacesParams,
   SurroundingsOut
 } from '../../model';
@@ -459,6 +461,80 @@ export const useDeleteSurroundings = <TError = HTTPValidationError,
       > => {
 
       const mutationOptions = getDeleteSurroundingsMutationOptions(options);
+
+      return useMutation(mutationOptions, queryClient);
+    }
+    /**
+ * Where an existing house stands (#141): its 3D roofs matched to the lidar's, or the survey's where
+there is no lidar. A proposal for the alignment editor: the alignment is not changed.
+ * @summary Place House
+ */
+export const getPlaceHouseUrl = (projectId: string,) => {
+
+
+  
+
+  return `/api/v1/projects/${projectId}/surroundings/placement`
+}
+
+export const placeHouse = async (projectId: string,
+    roofsIn: RoofsIn, options?: RequestInit): Promise<PlacementOut> => {
+  
+  return httpClient<PlacementOut>(getPlaceHouseUrl(projectId),
+  {      
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      roofsIn,)
+  }
+);}
+
+
+
+
+export const getPlaceHouseMutationOptions = <TError = HTTPValidationError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof placeHouse>>, TError,{projectId: string;data: RoofsIn}, TContext>, request?: SecondParameter<typeof httpClient>}
+): UseMutationOptions<Awaited<ReturnType<typeof placeHouse>>, TError,{projectId: string;data: RoofsIn}, TContext> => {
+
+const mutationKey = ['placeHouse'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+      
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof placeHouse>>, {projectId: string;data: RoofsIn}> = (props) => {
+          const {projectId,data} = props ?? {};
+
+          return  placeHouse(projectId,data,requestOptions)
+        }
+
+        
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PlaceHouseMutationResult = NonNullable<Awaited<ReturnType<typeof placeHouse>>>
+    export type PlaceHouseMutationBody = RoofsIn
+    export type PlaceHouseMutationError = HTTPValidationError
+
+    /**
+ * @summary Place House
+ */
+export const usePlaceHouse = <TError = HTTPValidationError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof placeHouse>>, TError,{projectId: string;data: RoofsIn}, TContext>, request?: SecondParameter<typeof httpClient>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof placeHouse>>,
+        TError,
+        {projectId: string;data: RoofsIn},
+        TContext
+      > => {
+
+      const mutationOptions = getPlaceHouseMutationOptions(options);
 
       return useMutation(mutationOptions, queryClient);
     }

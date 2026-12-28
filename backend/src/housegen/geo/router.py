@@ -6,6 +6,7 @@ import logging
 from typing import Annotated, Literal
 
 import httpx
+import numpy as np
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
@@ -43,6 +44,35 @@ class AlignmentIn(BaseModel):
 
 class AlignmentOut(AlignmentIn):
     set: bool = Field(description="false until the owner aligned the scene")
+
+
+class RoofsIn(BaseModel):
+    """The 3D house from above, sampled by the viewer from its scene page (frontend/src/lib/roofs.ts)."""
+
+    x0: float = Field(description="the grid's west edge, scene metres")
+    z0: float = Field(description="its north edge")
+    nx: int = Field(ge=1, le=400, description="cells per row, 0.5 m each")
+    heights: list[float | None] = Field(
+        max_length=60_000, description="the highest surface over y = 0 in each cell, rows by z"
+    )
+    walls: list[tuple[float, float, float, float]] = Field(
+        [],
+        max_length=2_000,
+        description="the walls from above [x0, z0, x1, z1]: they give the turn",
+    )
+
+
+class PlacementOut(BaseModel):
+    x: float
+    z: float
+    rotation: float
+    ground: float
+    error: float = Field(description="metres between the two roofs, the median where they agree")
+    share: float = Field(
+        description="the part of the 3D roof that agrees with the real one, 0 to 1"
+    )
+    source: Literal["lidar", "survey"]
+    year: int | None = Field(None, description="the lidar's flight")
 
 
 class SurroundingsOut(BaseModel):
@@ -151,6 +181,33 @@ async def align_surroundings(
     ctx["alignment"] = {**body.model_dump(), "set": True}
     context.save(st.root, ctx)
     return _out(st, ctx)
+
+
+@router.post("/projects/{project_id}/surroundings/placement")
+async def place_house(session: DbSession, project_id: str, body: RoofsIn) -> PlacementOut:
+    """Where an existing house stands (#141): its 3D roofs matched to the lidar's, or the survey's where
+    there is no lidar. A proposal for the alignment editor: the alignment is not changed."""
+    await crud.get_project(session, project_id)
+    st = ProjectStorage(project_id)
+    ctx = context.load(st.root)
+    if not ctx:
+        raise NotFoundError("the project has no surroundings yet")
+    if len(body.heights) % body.nx:
+        raise InvalidInputError("the roof grid's rows are not all as long")
+    heights = np.array([np.nan if h is None else h for h in body.heights], dtype=np.float64)
+    found = await context.place_house(
+        st.root, ctx, heights.reshape(-1, body.nx), body.x0, body.z0, np.array(body.walls)
+    )
+    if found is None:
+        raise InvalidInputError(
+            "no building within 25 m of the place has this house's roofs: set it by hand"
+        )
+    p, source, year = found
+    logger.info(
+        "geo.placed",
+        extra={"project_id": project_id, "source": source, "roof_error": p.error, "share": p.share},
+    )
+    return PlacementOut(**p.__dict__, source=source, year=year)
 
 
 @router.delete("/projects/{project_id}/surroundings", status_code=204)

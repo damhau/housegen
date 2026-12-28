@@ -21,6 +21,7 @@ from housegen.accounts.oidc import build_oauth
 from housegen.core import db
 from housegen.core.config import TOKEN_COOKIE, get_settings
 from housegen.core.db import session_factory
+from housegen.geo import context, placement
 from housegen.jobs.manager import job_manager
 from housegen.limits import service as limits
 from housegen.limits.schemas import LimitsIn
@@ -42,6 +43,7 @@ ALLOWED = {
     ("POST", "/api/v1/projects/{project_id}/versions/{number}/restyle"),
     ("POST", "/api/v1/projects/{project_id}/jobs/{job_id}/cancel"),
     ("POST", "/api/v1/projects/{project_id}/listing"),
+    ("POST", "/api/v1/projects/{project_id}/surroundings/placement"),
 }
 CRITIQUE = {
     "overall_score": 61,
@@ -92,7 +94,7 @@ async def _jobs(project_id: str) -> list[Job]:
         return await crud.list_jobs(s, project_id)
 
 
-async def _prepare(route: str, project_id: str) -> dict[str, Any]:
+async def _prepare(route: str, project_id: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """What one allowed route needs to find, and the request it gets."""
     st = ProjectStorage(project_id)
     if route.endswith("/fix"):
@@ -108,6 +110,15 @@ async def _prepare(route: str, project_id: str) -> dict[str, Any]:
             "import { floorPlan } from 'housekit/interior';\n"
         )
         return {"json": {"version": 1}}
+    if route.endswith("/placement"):
+        house = placement.Placement(1.0, 2.0, 18.0, 440.6, error=0.05, share=0.8)
+
+        async def place_house(*_: Any) -> tuple[placement.Placement, str, int]:
+            return house, "lidar", 2025
+
+        monkeypatch.setattr(context, "load", lambda _root: {"alignment": {}})
+        monkeypatch.setattr(context, "place_house", place_house)
+        return {"json": {"x0": 0, "z0": 0, "nx": 1, "heights": [3.0]}}
     if route.endswith(("/modify", "/chat")):
         return {"data": {"message": "make the shutters green"}}
     if route.endswith("/restyle"):
@@ -139,7 +150,7 @@ async def test_every_allowed_route_does_its_work(
     _, org = await _member(world, "g-a", "A")
     pid = await _project(org)
     claude = await _agent(world, monkeypatch, org)
-    request = await _prepare(route, pid)
+    request = await _prepare(route, pid, monkeypatch)
     path = request.pop("path", _template(route, pid))
     before = {j.id for j in await _jobs(pid)}
     caplog.set_level(logging.INFO, logger="housegen.accounts.dependencies")
@@ -154,6 +165,9 @@ async def test_every_allowed_route_does_its_work(
         assert started == []
     elif route.endswith("/cancel"):
         assert r.json()["status"] == "cancelled"
+        assert started == []
+    elif route.endswith("/placement"):
+        assert r.json()["rotation"] == 18.0
         assert started == []
     else:
         kind = route.rsplit("/", 1)[1]

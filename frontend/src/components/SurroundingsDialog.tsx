@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { Loader2, MapPin, Mountain, RefreshCw, RotateCcw, RotateCw, Search, Trash2, X } from "lucide-react"
+import { Loader2, LocateFixed, MapPin, Mountain, RefreshCw, RotateCcw, RotateCw, Search, Trash2, X } from "lucide-react"
 import {
   alignSurroundings,
   deleteSurroundings,
   fetchSurroundings,
   getGetSurroundingsQueryKey,
+  placeHouse,
   searchPlaces,
   useGetSurroundings,
 } from "@/api/endpoints/surroundings/surroundings"
-import type { FetchInRadius, PlaceOut } from "@/api/model"
+import type { FetchInRadius, PlaceOut, PlacementOut } from "@/api/model"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import type { RoofGrid } from "@/lib/roofs"
 import { cn, errorMessage, formatDate } from "@/lib/utils"
 
 /** The scene from above, as the scene page reports it (scene metres: x east, z south). */
@@ -30,11 +32,13 @@ const KINDS: Record<string, string> = { parcel: "Parcel", address: "Address", gg
 export function SurroundingsDialog({
   projectId,
   requestOutline,
+  readRoofs,
   onChanged,
   onClose,
 }: {
   projectId: string
   requestOutline: () => Promise<SceneOutline>
+  readRoofs: (walls: Quad[]) => RoofGrid
   onChanged: () => void
   onClose: () => void
 }) {
@@ -148,6 +152,7 @@ export function SurroundingsDialog({
             place={data.place ?? null}
             initial={data.alignment ?? null}
             requestOutline={requestOutline}
+            readRoofs={readRoofs}
             onSaved={(out) => {
               qc.setQueryData(getGetSurroundingsQueryKey(projectId), out)
               onChanged()
@@ -248,6 +253,7 @@ function AlignEditor({
   place,
   initial,
   requestOutline,
+  readRoofs,
   onSaved,
   onChangePlace,
   onRemove,
@@ -262,6 +268,7 @@ function AlignEditor({
   place: PlaceOut | null
   initial: (Omit<Alignment, "near"> & { near?: number; set: boolean }) | null
   requestOutline: () => Promise<SceneOutline>
+  readRoofs: (walls: Quad[]) => RoofGrid
   onSaved: (out: Awaited<ReturnType<typeof alignSurroundings>>) => void
   onChangePlace: () => void
   onRemove: () => void
@@ -282,6 +289,8 @@ function AlignEditor({
   const [outlineError, setOutlineError] = useState<string | null>(null)
   const [half, setHalf] = useState(45) // metres from the centre of the view to its edge
   const [saving, setSaving] = useState(false)
+  const [placing, setPlacing] = useState(false)
+  const [placed, setPlaced] = useState<PlacementOut | null>(null)
   const [error, setError] = useState<string | null>(null)
   const svg = useRef<SVGSVGElement>(null)
   const drag = useRef<{ mode: "move" | "turn"; from: [number, number]; start: Alignment } | null>(null)
@@ -345,6 +354,23 @@ function AlignEditor({
       setError(errorMessage(e))
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function placeAutomatically() {
+    if (!outline) return
+    setPlacing(true)
+    setPlaced(null)
+    setError(null)
+    try {
+      const { x0, z0, nx, heights } = readRoofs(outline.walls)
+      const found = await placeHouse(projectId, { x0, z0, nx, heights, walls: outline.walls })
+      setA((v) => ({ ...v, x: found.x, z: found.z, rotation: found.rotation, ground: found.ground }))
+      setPlaced(found)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setPlacing(false)
     }
   }
 
@@ -436,6 +462,23 @@ function AlignEditor({
 
         <div className="flex flex-col gap-2">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">House on the site</div>
+          <Button
+            size="sm"
+            variant="outline"
+            title="For a house that already stands there: its 3D roofs are matched to the real ones"
+            onClick={() => void placeAutomatically()}
+            disabled={placing || !outline?.walls.length}
+          >
+            {placing ? <Loader2 className="animate-spin" /> : <LocateFixed />}
+            {placing ? "Matching the roofs…" : "Place automatically"}
+          </Button>
+          {placed && (
+            <p className="text-xs text-muted-foreground" role="status">
+              Matched to the {placed.source === "lidar" ? `lidar${placed.year ? ` of ${placed.year}` : ""}` : "survey's 3D buildings"}:{" "}
+              {Math.round(placed.share * 100)}% of the 3D roof lies on the real one, within {Math.max(placed.error, 0.05).toFixed(2)} m. Check it on
+              the photo, adjust it if needed, then save.
+            </p>
+          )}
           <Field label="East of the place" unit="m" value={a.x} step={0.1} onChange={(v) => setA({ ...a, x: v })} />
           <Field label="South of the place" unit="m" value={a.z} step={0.1} onChange={(v) => setA({ ...a, z: v })} />
           <div className="flex items-end gap-1.5">
@@ -449,7 +492,8 @@ function AlignEditor({
           </div>
           <Field label="Ground floor at (±0.00)" unit="m" value={a.ground} step={0.05} onChange={(v) => setA({ ...a, ground: v })} />
           <p className="text-xs text-muted-foreground">
-            The plans give the ground floor's altitude as ±0.00 (for example 667.60). The survey's ground at the place is the starting value.
+            The plans give the ground floor's altitude as ±0.00 (for example 667.60). The survey's ground at the place is the starting
+            value; placed automatically, it is the altitude that puts the 3D roofs at the real ones' height.
           </p>
         </div>
 

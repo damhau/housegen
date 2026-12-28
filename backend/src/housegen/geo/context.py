@@ -9,6 +9,8 @@
                   the survey's outline where it has one (geo/landcover.py), the lidar's heights (#73);
                   each its roof_spec: cover, colour, year, solar modules (geo/roofs.py, #143)
   trees.json      the lidar's trees and bushes: [local x, foot altitude, local z, height, crown radius, kind]
+  heights.bin     the lidar's building heights near the place (altitudes, float32, NaN without a roof), what an
+                  existing house is placed on (geo/placement.py, #141)
   cover.png       the ground by type near the house (geo/landcover.py): masks, R asphalt, G lawn, B paving, A gravel
 
 The local frame is the kit's: metres, x east, z south, around the anchor. The alignment says where
@@ -33,7 +35,7 @@ import httpx
 import numpy as np
 from PIL import Image
 
-from housegen.geo import far, landcover, lidar, roofs, swiss
+from housegen.geo import far, landcover, lidar, placement, roofs, swiss
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,7 @@ COVER_CREDIT = "mensuration officielle (geodienste.ch)"
 COVER_EXTENT = (
     180  # metres around the searched point: the ground by type, for a 3D radius up to 165 m
 )
+HEIGHTS = "heights.bin"
 NEAR = 120  # metres: the default 3D radius around the house (#51)
 ALTITUDES = "tiles"  # buildings.json's survey buildings stand at their tiles' altitudes (#140)
 ROOFS_OFF = 1.0  # metres between the survey's roofs and the lidar's past which a fetch warns
@@ -345,6 +348,8 @@ async def build(
             ),
             encoding="utf-8",
         )
+    if cloud is not None:
+        (tmp / HEIGHTS).write_bytes(placement.lidar_heights(cloud).astype("<f4").tobytes())
     if far_heights is not None:
         (tmp / "far.bin").write_bytes(far_heights.astype("<f4").tobytes())
         (tmp / "far-mid.jpg").write_bytes(mid_photo)
@@ -366,6 +371,8 @@ async def build(
             "above_lidar": round(roofs_check[0], 2) if roofs_check else None,
         },
         "lidar": {"year": cloud.year} if cloud is not None else None,
+        # None: no lidar cloud there. Missing: fetched before #141, asked when a house is first placed
+        "heights": {"file": HEIGHTS, "year": cloud.year} if cloud is not None else None,
         # [local x, foot altitude, local z, height, crown radius, kind]
         "trees": {"file": "trees.json", "count": len(trees)} if trees else None,
         # masks on a 0.25 m grid over ± extent (R asphalt, G lawn, B paving, A gravel)
@@ -403,6 +410,64 @@ async def build(
     shutil.rmtree(out, ignore_errors=True)
     tmp.replace(out)
     return ctx
+
+
+async def place_house(
+    project_root: Path,
+    ctx: dict[str, Any],
+    roofs_seen: np.ndarray,
+    x0: float,
+    z0: float,
+    walls: Any,
+) -> tuple[placement.Placement, str, int | None] | None:
+    """Where the scene's house stands (#141): on the lidar's roofs, else on the survey's. With which of
+    the two it was matched ("lidar", "survey") and the lidar's year. Nothing is saved but the heights."""
+    ctx = await _with_heights(project_root, ctx)
+
+    def fit() -> tuple[placement.Placement, str, int | None] | None:
+        d = context_dir(project_root)
+        t = ctx["terrain"]
+        terrain = np.fromfile(d / t["file"], "<f4").reshape(t["size"], t["size"])
+        buildings = json.loads((d / ctx["buildings"]["file"]).read_text(encoding="utf-8"))
+        rows = buildings["buildings"]
+        targets: list[tuple[str, int | None, np.ndarray]] = []
+        if ctx.get("heights"):
+            n = round(2 * placement.EXTENT / placement.CELL)
+            grid = np.fromfile(d / ctx["heights"]["file"], "<f4").reshape(n, n)
+            targets.append(("lidar", ctx["heights"]["year"], grid.astype(np.float64)))
+        targets.append(("survey", None, placement.survey_heights(rows)))
+        for source, year, target in targets:
+            found = placement.fit(
+                roofs_seen, x0, z0, target, terrain, ctx["radius"], t["step"], walls, rows
+            )
+            if found:
+                return found, source, year
+        return None
+
+    return await asyncio.to_thread(fit)
+
+
+async def _with_heights(project_root: Path, ctx: dict[str, Any]) -> dict[str, Any]:
+    """The context with the lidar's building heights, fetched once for surroundings older than #141."""
+    if "heights" in ctx:
+        return ctx
+    try:
+        async with httpx.AsyncClient(headers=swiss.UA, timeout=60, follow_redirects=True) as client:
+            cloud = await lidar.cloud(
+                ctx["place"]["e"], ctx["place"]["n"], placement.EXTENT, client
+            )
+    except (httpx.HTTPError, OSError, RuntimeError, ValueError) as e:
+        logger.warning("geo.heights_failed", extra={"error": str(e)})
+        return ctx
+    now = load(project_root)
+    if now is None or now.get("fetched_at") != ctx.get("fetched_at"):
+        return ctx
+    if cloud is not None:
+        grid = placement.lidar_heights(cloud).astype("<f4")
+        (context_dir(project_root) / HEIGHTS).write_bytes(grid.tobytes())
+    now["heights"] = {"file": HEIGHTS, "year": cloud.year} if cloud is not None else None
+    save(project_root, now)
+    return now
 
 
 SURVEY_ROUNDS = 3  # attached houses: each round finds one more of a row the land cover missed
