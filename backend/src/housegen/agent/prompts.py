@@ -155,6 +155,11 @@ A previous session on this scene was interrupted by a server restart before it f
 """.strip()
 
 
+INTERIOR_RESUME_ADDENDUM = """
+A previous session of this same job was interrupted by a server restart. Its conversation is lost, but every file it wrote is in the workspace: the list below names them, and the plan of each storey, when there is one, shows the scene exactly as it stands now. Do not build again what is there: read those modules first, keep the rooms and the pieces that are right, finish the rooms that are missing or half furnished, fix what is wrong, and check that no module is imported and called twice and that nothing stands twice in the same place. Then run check_scene and call finish as usual.
+""".strip()
+
+
 INTERIOR_KIT_REFERENCE = r"""
 ## housekit interiors (import from "housekit/interior", "housekit/furnish", "housekit/finishes")
 

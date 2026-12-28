@@ -33,6 +33,7 @@ from housegen.agent.prompts import (
     CHAT_INTERIOR_SYSTEM,
     CHAT_SYSTEM,
     FIRST_RUN_ADDENDUM,
+    INTERIOR_RESUME_ADDENDUM,
     INTERIOR_SYSTEM,
     MODIFY_ADDENDUM,
     MODIFY_INTERIOR_SYSTEM,
@@ -65,7 +66,7 @@ from housegen.projects.schemas import questions_of, standard_views
 from housegen.projects.storage import PlanSheet, ProjectStorage
 from housegen.projects.style import DEFAULT_STYLE, read_style, write_style
 from housegen.render import renderer
-from housegen.render.kits import DEV, kit_dir, kit_with, pinned_kit
+from housegen.render.kits import kit_dir, kit_with, pinned_kit
 from housegen.render.renderer import write_replacing
 
 logger = logging.getLogger(__name__)
@@ -111,14 +112,6 @@ class _Inputs:
         if self.has_photos:
             return "photos"
         return "elevation drawings" if self.elevations else None
-
-
-def _page_url(storage: ProjectStorage, kit: str, version: int | None = None) -> str:
-    """The scene page a render loads: the working copy's, or a version's. Its `rev` lets the
-    renderer draw on a page it left open (#72); the kit's own working copy can change under a
-    page without the project's files saying so, so it gets none."""
-    url = f"{get_settings().render_base_url}{storage.scene_url(version)}?kit={kit}"
-    return url if kit == DEV else f"{url}&rev={storage.scene_revision(version)}"
 
 
 class _Run:
@@ -169,7 +162,7 @@ class _Run:
 
     @property
     def scene_url(self) -> str:
-        return _page_url(self.storage, self.kit)
+        return self.storage.page_url(self.kit)
 
     @classmethod
     async def create(cls, ctx: JobContext, kit: str | None = None) -> _Run:
@@ -1087,7 +1080,7 @@ async def _room_pictures(
     after.update(res.images)
     missing = [v for v in names if v not in before]
     if missing and run.base_version:
-        url = _page_url(run.storage, run.kit, run.base_version)
+        url = run.storage.page_url(run.kit, run.base_version)
         res = await renderer.render(
             url, missing, run.storage.scene_dir / "renders_before", quality="high"
         )
@@ -1362,10 +1355,53 @@ def current_interior_text(version: int) -> str:
     )
 
 
-async def interior(ctx: JobContext) -> None:
+def files_since(storage: ProjectStorage, version: int) -> dict[str, list[str]]:
+    """The scene's modules the working copy added, changed or deleted since the saved `version`."""
+    then = storage.scene_files(version) if version > 0 else {}
+    now = storage.scene_files()
+    return {
+        "added": [f for f in now if f not in then],
+        "changed": [f for f in now if f in then and now[f] != then[f]],
+        "deleted": [f for f in then if f not in now],
+    }
+
+
+def resumed_interior_text(version: int, files: dict[str, list[str]], rooms: list[str]) -> str:
+    """The request part of an interior job a restart interrupted after its builder had written: what
+    is already there, so that it is finished and not built twice (#126)."""
+    lines = [f"- {what}: {', '.join(names)}" for what, names in files.items() if names]
+    text = (
+        f"## Resumed after a server restart\n{INTERIOR_RESUME_ADDENDUM}\n\n"
+        f"Files this job has written since version {version}:\n" + "\n".join(lines or ["- (none)"])
+    )
+    if rooms:
+        text += "\n\nRooms already in the scene: " + ", ".join(rooms) + "."
+    return text
+
+
+async def _interior_as_left(run: _Run, version: int) -> list[ImagePart | str]:
+    """What a resumed interior job's builder is told and shown of the scene the restart left."""
+    await run.ctx.emit(
+        "phase", name="render", message="Drawing the interior as the restart left it"
+    )
+    report = await run.scene_report()
+    rooms = [str(r.get("name") or "?") for r in (report or {}).get("rooms") or []]
+    views = [v for v in _interior_views(report) if PLAN_SECTION_VIEW.match(v)]
+    plans = await run.render_views(views) if views else {}
+    files = files_since(run.storage, version)
+    return [
+        resumed_interior_text(version, files, rooms),
+        *(
+            ImagePart.from_file(p, label=f"{view} — as the restart left it")
+            for view, p in plans.items()
+        ),
+    ]
+
+
+async def interior(ctx: JobContext, *, resumed: bool = False) -> None:
     """Furnish the current scene from the floor plans; a house already furnished starts from the
     saved plan of each storey. No exterior pictures: an interior's builder does not work from
-    them (#98)."""
+    them (#98). `resumed`: the working copy holds what this job wrote before a restart."""
     async with session_factory()() as session:
         job = await crud.get_job(session, ctx.job_id)
         request = job.request_text
@@ -1410,6 +1446,8 @@ async def interior(ctx: JobContext) -> None:
                     inp.pages[page - 1], label=f"plan-{page}" + (f" — {label}" if label else "")
                 )
             )
+    if resumed:
+        parts.extend(await _interior_as_left(run, base))
     if plans:
         parts.append(current_interior_text(base))
         for view, p in plans.items():
@@ -1707,7 +1745,7 @@ async def _version_pictures(run: _Run, n: int) -> None:
     """A version's pictures from every view, drawn from its own page (a later turn may already
     be editing the working copy), with the scene report kept next to them."""
     vdir = run.storage.versions_dir / str(n)
-    url = _page_url(run.storage, run.kit, n)
+    url = run.storage.page_url(run.kit, n)
     try:
         res = await renderer.render(url, list(run.views), vdir / "renders", quality="high")
         if res.report is not None:
@@ -1819,7 +1857,7 @@ async def restyle_to(session: Any, project_id: str, number: int, style: str) -> 
 async def _restyle_pictures(project_id: str, n: int, kit: str, views: list[str]) -> None:
     """The rooms' pictures of a restyled version, drawn from its own page."""
     st = ProjectStorage(project_id)
-    url = _page_url(st, kit, n)
+    url = st.page_url(kit, n)
     try:
         res = await renderer.render(url, views, st.versions_dir / str(n) / "renders", "high")
         logger.info(
@@ -1996,8 +2034,7 @@ async def resume(ctx: JobContext) -> None:
     if job.kind == "intake":
         await intake(ctx)
     elif job.kind == "interior":
-        # its conversation is lost but its files are there: a fresh pass continues from them
-        await interior(ctx)
+        await _resume_interior(ctx, progress)
     elif job.kind == "generate":
         await _resume_generate(ctx, progress)
     elif job.kind == "chat":
@@ -2019,6 +2056,15 @@ async def _resume_chat(ctx: JobContext, progress: _Progress) -> None:
     if progress.wrote and project.current_version > 0:
         ProjectStorage(ctx.project_id).restore(project.current_version)
     await chat(ctx)
+
+
+async def _resume_interior(ctx: JobContext, progress: _Progress) -> None:
+    """The conversation is lost, the files are there: the builder goes on from them, told what they
+    are. A job that had saved its version is over."""
+    if progress.versions:
+        await ctx.emit("done", version=progress.versions[-1], summary=progress.builder_summary)
+        return
+    await interior(ctx, resumed=progress.wrote)
 
 
 async def _resume_generate(ctx: JobContext, progress: _Progress) -> None:

@@ -12,12 +12,17 @@ from PIL import Image
 
 from housegen.agent import pipeline
 from housegen.agent.pipeline import _Progress, resume_interrupted_jobs
-from housegen.agent.prompts import FIRST_RUN_ADDENDUM, MODIFY_ADDENDUM, RESUME_ADDENDUM
+from housegen.agent.prompts import (
+    FIRST_RUN_ADDENDUM,
+    INTERIOR_RESUME_ADDENDUM,
+    MODIFY_ADDENDUM,
+    RESUME_ADDENDUM,
+)
 from housegen.core import db
 from housegen.core.config import get_settings
 from housegen.core.db import session_factory
 from housegen.jobs.manager import JobManager
-from housegen.llm.types import Completion, Message, ToolCallPart, ToolSpec
+from housegen.llm.types import Completion, ImagePart, Message, ToolCallPart, ToolSpec
 from housegen.projects import crud
 from housegen.projects.schemas import standard_views
 from housegen.projects.storage import ProjectStorage
@@ -80,6 +85,18 @@ class FakeRenderer:
             Image.new("RGB", (8, 8), (200, 200, 200)).save(p, "JPEG")
             images[v] = p
         return RenderResult(images=images, errors=[])
+
+
+class RoomsRenderer(FakeRenderer):
+    """A scene with two rooms on one storey."""
+
+    async def render(self, *args: Any, **kwargs: Any) -> RenderResult:
+        result = await super().render(*args, **kwargs)
+        result.report = {
+            "rooms": [{"name": "Salon"}, {"name": "Cuisine"}],
+            "planSections": [{"view": "plan-section-1"}],
+        }
+        return result
 
 
 @pytest.fixture
@@ -576,3 +593,74 @@ async def test_a_chat_turn_interrupted_after_a_write_starts_again_from_the_versi
     events = await _events(job_id)
     assert events[-1][1] == "done"
     assert events[-1][2]["summary"] == "Tiles."
+
+
+def _checked_and_finished() -> list[Any]:
+    return [
+        [ToolCallPart(id="8", name="check_scene", input={})],
+        [ToolCallPart(id="9", name="finish", input={"summary": "Furnished."})],
+    ]
+
+
+async def _interior_job() -> tuple[str, str]:
+    """A house at version 1, its plan sheet on disk, and an interior job."""
+    pid, job_id = await _project_with_job("interior", version=True)
+    sheet = ProjectStorage(pid).plans_dir / "1"
+    sheet.mkdir(parents=True)
+    Image.new("RGB", (40, 30), "white").save(sheet / "page-1.png")
+    return pid, job_id
+
+
+async def test_an_interior_interrupted_after_a_write_is_told_what_is_there(
+    env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid, job_id = await _interior_job()
+    monkeypatch.setattr(pipeline, "renderer", RoomsRenderer())
+    written = {"path": "src/interior-ground.js", "content": "export const rooms = [];\n"}
+    first = FakeProvider([[ToolCallPart(id="1", name="write_file", input=written)], "hang"])
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: first)
+    await _interrupt(job_id, pid, pipeline.interior, first, turns=2)
+    assert INTERIOR_RESUME_ADDENDUM not in first.calls[0][0].text
+
+    second = FakeProvider(_checked_and_finished())
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: second)
+    await _resume_to_done(job_id)
+
+    request = second.calls[0][0]
+    assert INTERIOR_RESUME_ADDENDUM in request.text
+    assert "src/interior-ground.js" in request.text.split("Files this job has written")[1]
+    assert "Rooms already in the scene: Salon, Cuisine." in request.text
+    labels = [p.label for p in request.content if isinstance(p, ImagePart)]
+    assert "plan-section-1 — as the restart left it" in labels
+    assert (ProjectStorage(pid).versions_dir / "2" / "src" / "interior-ground.js").exists()
+
+
+async def test_an_interior_interrupted_before_its_first_write_starts_over(
+    env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid, job_id = await _interior_job()
+    monkeypatch.setattr(pipeline, "renderer", RoomsRenderer())
+    first = FakeProvider(["hang"])
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: first)
+    await _interrupt(job_id, pid, pipeline.interior, first, turns=1)
+
+    second = FakeProvider(_checked_and_finished())
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: second)
+    await _resume_to_done(job_id)
+    assert INTERIOR_RESUME_ADDENDUM not in second.calls[0][0].text
+
+
+async def test_an_interior_interrupted_after_its_version_is_over(
+    env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, job_id = await _interior_job()
+    async with session_factory()() as s, s.begin():
+        await crud.add_job_event(s, job_id, 1, "builder_step", {"tool": "write_file"})
+        await crud.add_job_event(s, job_id, 2, "builder_done", {"summary": "Furnished."})
+        await crud.add_job_event(s, job_id, 3, "version", {"number": 2})
+        await crud.update_job(s, job_id, status="interrupted")
+    provider = FakeProvider([])
+    monkeypatch.setattr(pipeline, "get_provider", lambda *_: provider)
+    await _resume_to_done(job_id)
+    assert provider.calls == []
+    assert (await _events(job_id))[-1][1:] == ("done", {"version": 2, "summary": "Furnished."})
