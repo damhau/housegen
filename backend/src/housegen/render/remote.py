@@ -130,6 +130,22 @@ class RemoteRenderer:
             logger.warning("render.remote.software", extra={"gl": data.get("gl")})
         return result
 
+    async def open_ahead(self, scene_url: str, view: str, quality: str = "high") -> bool:
+        s = get_settings()
+        body = {
+            "scene_url": scene_url,
+            "view": view,
+            "quality": quality,
+            "width": s.RENDER_WIDTH,
+            "height": s.RENDER_HEIGHT,
+        }
+        try:
+            r = await self._http().post("/ahead", json=body)
+        except httpx.HTTPError as exc:
+            logger.info("render.remote.ahead_failed", extra={"error": str(exc)[:200]})
+            return False
+        return r.status_code == 200 and bool(r.json().get("open"))
+
     async def close(self) -> None:
         if self._client is not None:
             await self._client.aclose()
@@ -164,6 +180,12 @@ class RenderClient:
                 extra={"url": s.RENDER_SERVICE_URL, "error": str(exc)[:300]},
             )
             return await self.local.render(scene_url, views, out_dir, quality, camera)
+
+    async def open_ahead(self, scene_url: str, view: str, quality: str = "high") -> bool:
+        """On the render service only: this process draws in software, for minutes, on the job's CPU."""
+        if not get_settings().RENDER_SERVICE_URL:
+            return False
+        return await self.remote.open_ahead(scene_url, view, quality)
 
     async def close(self) -> None:
         await self.remote.close()

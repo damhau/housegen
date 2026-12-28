@@ -10,6 +10,9 @@ from typing import Any
 import pytest
 from PIL import Image
 
+from housegen.agent.ahead import ScenePages
+from housegen.agent.tools import BuilderTools
+from housegen.agent.workspace import Workspace
 from housegen.core.config import get_settings
 from housegen.projects.storage import ProjectStorage
 from housegen.render.renderer import _EFFECTS_OFF, Renderer, RenderResult
@@ -283,3 +286,111 @@ def test_console_guard_text_is_the_kits() -> None:
     assert _EFFECTS_OFF in (kit / "runtime.js").read_text()
     for snapshot in (kit / "versions").glob("*/runtime.js"):
         assert _EFFECTS_OFF in snapshot.read_text(), snapshot
+
+
+async def test_a_page_opened_ahead_serves_the_next_render(
+    browser: FakeBrowser, tmp_path: Path
+) -> None:
+    r = Renderer()
+    assert await r.open_ahead(URL, "room-1")
+    res = await r.render(URL, ["room-1"], tmp_path)
+    assert res.reused
+    assert list(res.images) == ["room-1"]
+    assert len(browser.pages) == 1
+    await r.close()
+
+
+async def test_a_render_that_comes_early_waits_for_the_page_being_opened(
+    browser: FakeBrowser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loading, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow(page: FakePage, *_: Any, **__: Any) -> None:
+        loading.set()
+        await go_on.wait()
+
+    monkeypatch.setattr(FakePage, "wait_for_function", slow)
+    r = Renderer()
+    ahead = asyncio.create_task(r.open_ahead(URL, "north"))
+    await loading.wait()
+    asked = asyncio.create_task(r.render(URL, ["north"], tmp_path))
+    await asyncio.sleep(0)
+    go_on.set()
+    assert await ahead
+    assert (await asked).reused
+    await r.close()
+
+
+async def test_a_page_opened_ahead_is_dropped_when_the_files_change(
+    browser: FakeBrowser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loading, closed = asyncio.Event(), asyncio.Event()
+
+    async def until_closed(page: FakePage, *_: Any, **__: Any) -> None:
+        if page is not browser.pages[0]:
+            return
+        loading.set()
+        await closed.wait()
+        raise RuntimeError("Target page has been closed")
+
+    async def close(page: FakePage) -> None:
+        page.closed = True
+        closed.set()
+
+    monkeypatch.setattr(FakePage, "wait_for_function", until_closed)
+    monkeypatch.setattr(FakePage, "close", close)
+    r = Renderer()
+    ahead = asyncio.create_task(r.open_ahead(URL, "north"))
+    await loading.wait()
+    res = await asyncio.wait_for(
+        r.render(URL.replace("rev=a", "rev=b"), ["north"], tmp_path), timeout=5
+    )
+    assert not res.reused
+    assert list(res.images) == ["north"]
+    assert not await ahead
+    assert len(browser.open) == 1
+    await r.close()
+
+
+async def test_nothing_is_opened_ahead_while_the_browser_draws(browser: FakeBrowser) -> None:
+    r = Renderer()
+    async with r._lock:
+        assert not await r.open_ahead(URL, "north")
+    assert browser.pages == []
+
+
+class _Ahead:
+    def __init__(self) -> None:
+        self.urls: list[str] = []
+
+    async def open_ahead(self, url: str, view: str, quality: str = "high") -> bool:
+        self.urls.append(url)
+        return True
+
+
+async def test_a_job_opens_its_page_after_an_edit_and_forgets_it_at_the_next(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(get_settings(), "DATA_DIR", tmp_path)
+    st = ProjectStorage("p1")
+    st.ensure()
+    st.init_scene_from_template()
+    tools = BuilderTools(Workspace(st.scene_dir), None, "", tmp_path)  # type: ignore[arg-type]
+    pages, client = ScenePages(st, "k", tools), _Ahead()
+    plain = pages.url()
+    assert not pages.due()
+
+    await tools.write_file({"path": "src/extra.js", "content": "export const a = 1;"})
+    assert pages.due()
+    await pages.open(client)  # type: ignore[arg-type]
+    assert not pages.due()
+    assert pages.url() == client.urls[0]
+    assert "&ahead=" in client.urls[0]
+    st.snapshot(1, kit="k")
+    assert pages.url(1).split("?")[1] == client.urls[0].split("?")[1]
+
+    # an edit while it loaded, then the same files again: that page may hold the edit
+    await tools.write_file({"path": "src/extra.js", "content": "export const a = 2;"})
+    await tools.delete_file({"path": "src/extra.js"})
+    assert pages.url() == plain
+    assert pages.due()

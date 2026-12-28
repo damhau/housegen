@@ -168,7 +168,7 @@ function meanColour(image) {
   if (typeof document === "undefined" || !image) return null;
   const c = document.createElement("canvas");
   c.width = c.height = 32;
-  const ctx = c.getContext("2d");
+  const ctx = c.getContext("2d", { willReadFrequently: true });
   ctx.drawImage(image, 0, 0, 32, 32);
   const px = ctx.getImageData(0, 0, 32, 32).data;
   const sum = [0, 0, 0];

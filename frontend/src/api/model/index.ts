@@ -174,6 +174,7 @@ export * from './resolvedRunSettings';
 export * from './resolvedRunSettingsBuilderEffort';
 export * from './resolvedRunSettingsChatEffort';
 export * from './resolvedRunSettingsCriticEffort';
+export * from './resolvedRunSettingsEditEffort';
 export * from './resolvedRunSettingsPreset';
 export * from './resolvedRunSettingsProvider';
 export * from './resolvedRunSettingsRenderQuality';

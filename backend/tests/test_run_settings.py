@@ -9,7 +9,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from housegen.agent.estimate import estimate
-from housegen.agent.run_settings import RunSettings, nearest_effort, resolve
+from housegen.agent.run_settings import Effort, RunSettings, nearest_effort, resolve
 from housegen.core import db
 from housegen.core.config import Settings, get_settings
 from housegen.core.db import session_factory
@@ -111,6 +111,25 @@ def _pdf() -> bytes:
     doc = pymupdf.open()
     doc.new_page()
     return doc.tobytes()
+
+
+@pytest.mark.parametrize(
+    ("builds_with", "kind", "effort"),
+    [
+        ("xhigh", "modify", "medium"),
+        (None, "modify", "medium"),
+        ("low", "modify", "low"),
+        ("xhigh", "generate", "xhigh"),
+        ("xhigh", "interior", "xhigh"),
+        ("xhigh", None, "xhigh"),
+    ],
+)
+def test_only_a_modification_runs_at_the_edit_effort(
+    builds_with: Effort | None, kind: str | None, effort: str
+) -> None:
+    rs = resolve(Settings(), RunSettings(provider="openai", builder_effort=builds_with), kind)
+    assert rs.builder_effort == effort
+    assert rs.chat_effort == "medium"
 
 
 async def test_settings_persist_and_the_job_takes_a_snapshot(client: AsyncClient) -> None:

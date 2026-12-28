@@ -24,6 +24,7 @@ from typing import Any
 
 from housegen.agent import critic
 from housegen.agent import intake as intake_agent
+from housegen.agent.ahead import ScenePages
 from housegen.agent.builder import BuilderRun, run_builder
 from housegen.agent.metrics import Role, RunMetrics, TurnMetric
 from housegen.agent.progress import LiveProgress
@@ -159,10 +160,11 @@ class _Run:
             self.renders_dir,
             on_render=self._on_render,
         )
+        self.pages = ScenePages(self.storage, self.kit, self.tools)
 
     @property
     def scene_url(self) -> str:
-        return self.storage.page_url(self.kit)
+        return self.pages.url()
 
     @classmethod
     async def create(cls, ctx: JobContext, kit: str | None = None) -> _Run:
@@ -194,6 +196,8 @@ class _Run:
             payload = {k: v for k, v in ev.items() if k != "kind"}
             self.metrics.add(TurnMetric.model_validate(payload))
             await self.ctx.emit("turn", **payload)
+            if self.settings.RENDER_SERVICE_URL and self.pages.due():
+                _in_background(self.pages.open(renderer), f"ahead-{self.ctx.job_id}")
         else:
             await self.ctx.emit("builder_step", **{k: v for k, v in ev.items() if k != "kind"})
 
@@ -1745,7 +1749,7 @@ async def _version_pictures(run: _Run, n: int) -> None:
     """A version's pictures from every view, drawn from its own page (a later turn may already
     be editing the working copy), with the scene report kept next to them."""
     vdir = run.storage.versions_dir / str(n)
-    url = run.storage.page_url(run.kit, n)
+    url = run.pages.url(n)
     try:
         res = await renderer.render(url, list(run.views), vdir / "renders", quality="high")
         if res.report is not None:
@@ -1787,7 +1791,7 @@ async def _chat_hand_over(
                     run.ctx.project_id,
                     kind,
                     request,
-                    settings=resolve(get_settings(), stored).model_dump(),
+                    settings=resolve(get_settings(), stored, kind).model_dump(),
                     status="waiting" if busy else "queued",
                 )
                 admitted.record(new)

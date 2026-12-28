@@ -350,7 +350,7 @@ async def _start_job(
     elif await crud.active_job(session, project_id, pipeline.SCENE_KINDS):
         raise ConflictError("a job is already running for this project")
     # the job runs with a snapshot of the project's settings taken now (#18)
-    resolved = resolve(get_settings(), _run_settings(project))
+    resolved = resolve(get_settings(), _run_settings(project), kind)
     async with limits.admission(session, project.organisation_id, kind) as admitted:
         job = await crud.create_job(
             session, project_id, kind, request_text, settings=resolved.model_dump(), options=options
@@ -447,7 +447,8 @@ async def run_estimate(session: DbSession, project_id: str, kind: Kind = "genera
     of that kind (or a typical profile before the first) and the price table."""
     project = await crud.get_project(session, project_id)
     jobs = await crud.list_jobs(session, project_id)
-    return estimate(get_settings(), resolve(get_settings(), _run_settings(project)), kind, jobs)
+    settings = resolve(get_settings(), _run_settings(project), kind)
+    return estimate(get_settings(), settings, kind, jobs)
 
 
 @router.post("/{project_id}/intake", status_code=202)

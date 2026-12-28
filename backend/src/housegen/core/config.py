@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     # the conversation's turn (#35): answers, asks back, makes a small change itself or hands a
     # big one to the builder; seconds per answer, a small change in well under a minute
     CHAT_EFFORT: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] = "medium"
+    # the most a modification thinks, whatever the project builds with
+    EDIT_EFFORT: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] = "medium"
     LLM_TIMEOUT_S: float = 600.0
     # USD per million tokens, by model: input (uncached), cached input (cache read), output;
     # optional cache_write. Seeded from public list prices (#13); override in .env with a JSON

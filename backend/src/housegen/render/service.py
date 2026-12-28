@@ -60,6 +60,18 @@ class RenderOut(BaseModel):
     reused: bool = False  # drawn on a page a previous call left open
 
 
+class AheadIn(BaseModel):
+    scene_url: str
+    view: str = "southeast"
+    quality: str = "high"
+    width: int = Field(default=1280, ge=320, le=4096)
+    height: int = Field(default=800, ge=200, le=4096)
+
+
+class AheadOut(BaseModel):
+    open: bool
+
+
 class HealthOut(BaseModel):
     status: str
     version: str
@@ -95,6 +107,14 @@ async def health() -> HealthOut:
     return HealthOut(
         status="ok", version=s.APP_VERSION, angle=s.RENDER_ANGLE, gl=await renderer.probe()
     )
+
+
+@app.post("/ahead", dependencies=[Depends(require_token)])
+async def ahead(inp: AheadIn) -> AheadOut:
+    """Load a scene the caller will render soon; the answer comes once its page is open."""
+    s = get_settings()
+    s.RENDER_WIDTH, s.RENDER_HEIGHT = inp.width, inp.height
+    return AheadOut(open=await renderer.open_ahead(inp.scene_url, inp.view, inp.quality))
 
 
 @app.post("/render", dependencies=[Depends(require_token)])

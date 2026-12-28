@@ -69,6 +69,8 @@ class ResolvedRunSettings(BaseModel):
     max_tokens: int
     # the conversation's turn (#35); jobs from before it ran without one
     chat_effort: Effort = "medium"
+    # the builder's effort in a modification: at most EDIT_EFFORT, less when the project builds with less
+    edit_effort: Effort = "medium"
     preset: Preset = "custom"
     # how values were mapped onto the provider ("max is not available on OpenAI: using xhigh")
     notes: list[str] = Field(default_factory=list)
@@ -85,7 +87,10 @@ def nearest_effort(effort: Effort, provider: str) -> Effort:
     return below[-1] if below else above[0]
 
 
-def resolve(env: Settings, overrides: RunSettings | None = None) -> ResolvedRunSettings:
+def resolve(
+    env: Settings, overrides: RunSettings | None = None, kind: str | None = None
+) -> ResolvedRunSettings:
+    """The settings a job of `kind` runs with (None: a build)."""
     o = overrides or RunSettings()
     provider: Provider = o.provider or env.LLM_PROVIDER
     # the .env model only applies to its own provider; another provider gets its default
@@ -100,6 +105,7 @@ def resolve(env: Settings, overrides: RunSettings | None = None) -> ResolvedRunS
         ("builder", o.builder_effort or env.BUILDER_EFFORT),
         ("critic", o.critic_effort or env.CRITIC_EFFORT),
         ("chat", env.CHAT_EFFORT),
+        ("edit", min(o.builder_effort or env.BUILDER_EFFORT, env.EDIT_EFFORT, key=EFFORTS.index)),
     ):
         got = nearest_effort(wanted, provider)
         if got != wanted:
@@ -109,9 +115,10 @@ def resolve(env: Settings, overrides: RunSettings | None = None) -> ResolvedRunS
         provider=provider,
         model=model,
         critic_model=critic_model,
-        builder_effort=efforts["builder"],
+        builder_effort=efforts["edit" if kind == "modify" else "builder"],
         critic_effort=efforts["critic"],
         chat_effort=efforts["chat"],
+        edit_effort=efforts["edit"],
         critic_rounds=o.critic_rounds if o.critic_rounds is not None else env.CRITIC_MAX_ITERATIONS,
         max_steps=o.max_steps if o.max_steps is not None else env.BUILDER_MAX_STEPS,
         render_quality=o.render_quality or env.RENDER_QUALITY,

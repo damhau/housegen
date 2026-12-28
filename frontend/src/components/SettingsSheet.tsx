@@ -228,6 +228,9 @@ export function RunSettingsSheet({
                 </option>
               ))}
             </select>
+            {k === "builder_effort" && (
+              <span className="text-muted-foreground">For builds and furnishing; edits run at {eff.edit_effort}.</span>
+            )}
             {mapped(s[k]) && <span className="text-amber-700 dark:text-amber-300">{mapped(s[k])}</span>}
           </label>
         ))}

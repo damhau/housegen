@@ -593,6 +593,7 @@ class BuilderTools:
         self.last_rendered: list[str] = []  # the views of the latest render_views call
         self.last_check_ok = False
         self.edits = 0  # workspace changes made through these tools
+        self.rendered_edits = 0  # how many of them the last scene load had
         self.render_ms_total = 0  # every render this instance ran (per-turn deltas, #13)
         self.default_quality = "medium"  # in-loop renders when the model gives no quality (#18)
         self.sheet_labels: dict[int, str] = {}  # plan sheet number → the intake's label (its scale)
@@ -681,9 +682,7 @@ class BuilderTools:
         # the version snapshot the user and the critic see is rendered at high by the pipeline
         quality = str(a.get("quality") or self.default_quality)
         camera = {k: float(a[k]) for k in CAMERA_OVERRIDES if a.get(k) is not None}
-        res = await self.renderer.render(
-            self.scene_url, views, self.renders_dir, quality=quality, camera=camera or None
-        )
+        res = await self._render(views, quality, camera or None)
         self.last_render_errors = res.errors
         self.render_ms_total += res.duration_ms
         # a render that loaded the scene without an error checks it as check_scene does
@@ -774,9 +773,7 @@ class BuilderTools:
         if png is None:
             return [TextPart(text=f"no plan sheet {sheet_no}")], True
         view = f"plan-section-{storey}"
-        res = await self.renderer.render(
-            self.scene_url, [view], self.renders_dir, quality=self.default_quality
-        )
+        res = await self._render([view], self.default_quality)
         self.render_ms_total += res.duration_ms
         local = getattr(self.renderer, "local", None)
         if res.report is None and local is not None:
@@ -846,8 +843,14 @@ class BuilderTools:
 
     async def _load_scene(self) -> RenderResult:
         """The scene without a picture, at the quality of the renders so that they share its page."""
+        return await self._render([], self.default_quality)
+
+    async def _render(
+        self, views: list[str], quality: str, camera: dict[str, float] | None = None
+    ) -> RenderResult:
+        self.rendered_edits = self.edits
         return await self.renderer.render(
-            self.scene_url, [], self.renders_dir, quality=self.default_quality
+            self.scene_url, views, self.renders_dir, quality=quality, camera=camera
         )
 
     async def check_scene(self, _: dict[str, Any]) -> ToolOutput:

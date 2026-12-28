@@ -57,7 +57,7 @@ class FakeRenderer:
         self.calls = 0
 
     async def render(
-        self, scene_url: str, views: list[str], out_dir: Path, quality: str = "high"
+        self, scene_url: str, views: list[str], out_dir: Path, quality: str = "high", **_: Any
     ) -> Any:
         from housegen.render.renderer import RenderResult
 

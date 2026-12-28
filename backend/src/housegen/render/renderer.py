@@ -197,6 +197,7 @@ class Renderer:
         self._contexts: dict[tuple[int, int], BrowserContext] = {}
         self._kept: list[ScenePage] = []  # least recently used first
         self._expiry: asyncio.Task[None] | None = None
+        self._ahead: ScenePage | None = None  # the page being opened ahead of its first render
         # the WebGL renderer string of the browser ("ANGLE (Google, Vulkan 1.3.0 (SwiftShader…",
         # "ANGLE (NVIDIA, Tesla T4…"): the proof of which path draws. None until the browser runs.
         self.gl: str | None = None
@@ -345,10 +346,11 @@ class Renderer:
         out_dir.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240 — tiny local mkdir
         camera = camera or {}
         started = time.perf_counter()
+        key = SceneKey.of(scene_url, (s.RENDER_WIDTH, s.RENDER_HEIGHT))
+        await self._drop_ahead(key)
         async with self._lock:
             browser = await self._ensure_browser()
             logger.info("render.start", extra={"url": scene_url, "views": views})
-            key = SceneKey.of(scene_url, (s.RENDER_WIDTH, s.RENDER_HEIGHT))
             try:
                 result = await self._draw_on_kept(key, views, out_dir, quality, camera)
                 if result is None:
@@ -374,6 +376,45 @@ class Renderer:
             },
         )
         return result
+
+    async def open_ahead(self, scene_url: str, view: str, quality: str = "high") -> bool:
+        """Load a scene somebody will ask for soon and leave its page open (#72). It never makes
+        anyone wait: not started while the browser is busy, dropped when another scene is asked for."""
+        s = get_settings()
+        key = SceneKey.of(scene_url, (s.RENDER_WIDTH, s.RENDER_HEIGHT))
+        if key is None or s.RENDER_KEEP_PAGES < 1 or self._lock.locked():
+            return False
+        started = time.perf_counter()
+        async with self._lock:
+            if any(p.serves(key, [view], quality, {}) for p in self._kept):
+                return True
+            browser = await self._ensure_browser()
+            await self._make_room(s.RENDER_KEEP_PAGES)
+            context = await self._context(browser, s.RENDER_WIDTH, s.RENDER_HEIGHT)
+            await present_token(context, scene_url, s.page_token)
+            scene = self._ahead = ScenePage(await context.new_page(), key, quality, {})
+            try:
+                await self._load(scene, scene_url, view)
+            except Exception as exc:  # dropped, or a scene the next render will report on
+                logger.info("render.ahead_ended", extra={"error": str(exc)[:200]})
+            finally:
+                self._ahead = None
+                kept = self._sound(scene, RenderResult(errors=scene.errors))
+                if kept:
+                    self._kept.append(scene)
+                else:
+                    await self._close_page(scene)
+                self._expire_later(s.RENDER_KEEP_S)
+        logger.info(
+            "render.ahead",
+            extra={"kept": kept, "duration_ms": int((time.perf_counter() - started) * 1000)},
+        )
+        return kept
+
+    async def _drop_ahead(self, wanted: SceneKey | None) -> None:
+        scene = self._ahead
+        if scene is not None and scene.key != wanted:
+            await self._close_page(scene)
 
     async def _draw_on_new(
         self,
