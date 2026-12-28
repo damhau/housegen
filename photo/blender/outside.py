@@ -8,6 +8,7 @@ sun from a real date and hour at the site. At shoot, `run` adds what the export 
 trees, grass near the camera: real CC0 plants instanced by geometry nodes) and renders one photo.
 """
 
+import base64
 import datetime as dt
 import json
 import math
@@ -21,6 +22,7 @@ import bmesh
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 from PIL import Image
 
 import paths
@@ -233,7 +235,7 @@ def surroundings(scene, ctx):
     me.polygons.foreach_set("material_index", hard)
     scene.collection.objects.link(bpy.data.objects.new("real-ground", me))
 
-    n_b = neighbours(scene, ctx, meta, place, site, alt)
+    n_b = neighbours(scene, ctx, meta, place)
     trees = []
     if meta.get("trees"):
         for lx, foot, lz, height, radius, _kind in json.load(open(os.path.join(ctx, meta["trees"]["file"])))["trees"]:
@@ -375,7 +377,7 @@ def hard_material(name, scan, size, albedo):
             tex.image = dress.image(os.path.join(d, f"{k}.jpg"), data)
             nt.links.new(scale.outputs["Vector"], tex.inputs["Vector"])
             maps[k] = tex
-        gain = albedo / max(float(dress.mean_encoded(maps["diff"].image).mean()), 1e-3)
+        gain = albedo / max(float(dress.mean_linear(maps["diff"].image).mean()), 1e-3)
         nt.links.new(maps["diff"].outputs["Color"], tint.inputs[1])
         grey = nt.nodes.new("ShaderNodeMath")
         grey.operation = "MULTIPLY"
@@ -402,92 +404,108 @@ def srgb(hex_):
     return tuple(v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in c)
 
 
-# context.js: the neighbours' renders (a Swiss palette), and their windows, as the viewer draws them
-RENDERS = [srgb(h) for h in ("#efe7d6", "#e7dcc6", "#f2efe8", "#dddcd6", "#efe4c2", "#e3d6bd")]
 PLASTER = 0.82  # the render finish's own grey under the tint
+# the parts of the neighbours' doors and windows (kit/neighbours.js openingMeshes), which are planes and the slats a
+# metre their materials draw; the rest are boxes. Kind: roughness, metalness, slats
+PLANES = {"frame", "glass", "panels"}
+PARTS = {"reveal": (0.95, 0.0, 0), "frame": (0.6, 0.0, 0), "glass": (0.04, 0.35, 0), "trim": (0.8, 0.0, 0),
+         "slats": (0.7, 0.0, 14), "panels": (0.55, 0.0, 2.2)}
+GLASS = "#26323c"
+BOX = np.array([[x, y, z] for z in (-0.5, 0.5) for y in (-0.5, 0.5) for x in (-0.5, 0.5)])
+BOX_FACES = np.array([[4, 5, 7, 6], [1, 0, 2, 3], [5, 1, 3, 7], [0, 4, 6, 2], [6, 7, 3, 2], [0, 1, 5, 4]])
 
 
-def facade_material(name, rgb, shutters):
-    """A render with rows of windows (1.4 x 1.5 m every 3 m, a storey every 2.8 m): a light frame around glass that
-    reflects the sky, a mullion, painted shutters either side on some houses; a little darker toward the foot."""
+def tinted(name, rough=0.95, metal=0.0, slats=0.0, foot=False):
+    """A matte finish in each face's `tint`. `slats`: that many louvres a metre, each lit along its upper edge and in its
+    neighbour's shade below, up the UV's metres; `foot`: a little darker over the wall's first 70 cm."""
     m = bpy.data.materials.new(name)
     nt = m.node_tree
     p = nt.nodes["Principled BSDF"]
-
-    def op(name_, a, b=None):
-        n = nt.nodes.new("ShaderNodeMath")
-        n.operation = name_
-        for k, v in enumerate((a, b)):
-            if isinstance(v, (int, float)):
-                n.inputs[k].default_value = v
-            elif v is not None:
-                nt.links.new(v, n.inputs[k])
-        return n.outputs[0]
-
-    def between(v, lo, hi):
-        return op("MULTIPLY", op("GREATER_THAN", v, lo), op("LESS_THAN", v, hi))
-
-    def either(a, b):
-        return op("MAXIMUM", a, b)
-
-    def mix(fac, a, b):
-        n = nt.nodes.new("ShaderNodeMix")
-        n.data_type = "RGBA"
-        for sock, v in (("A", a), ("B", b)):
-            if isinstance(v, tuple):
-                n.inputs[sock].default_value = (*v, 1)
-            else:
-                nt.links.new(v, n.inputs[sock])
-        nt.links.new(fac, n.inputs["Factor"])
-        return n.outputs["Result"]
-
-    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    nt.links.new(nt.nodes.new("ShaderNodeUVMap").outputs["UV"], sep.inputs[0])
-    along, h = sep.outputs["X"], sep.outputs["Y"]
-    cell = op("MULTIPLY", op("FRACT", op("DIVIDE", along, 3.0)), 3.0)
-    y = op("MULTIPLY", op("FRACT", op("DIVIDE", h, 2.8)), 2.8)
-    rows = between(y, 0.8, 2.3)
-    window = op("MULTIPLY", between(cell, 0.8, 2.2), rows)
-    frame = op("MULTIPLY", window, either(either(op("LESS_THAN", cell, 0.87), op("GREATER_THAN", cell, 2.13)),
-                                          either(either(op("LESS_THAN", y, 0.87), op("GREATER_THAN", y, 2.23)),
-                                                 op("LESS_THAN", op("ABSOLUTE", op("SUBTRACT", cell, 1.5)), 0.03))))
-    glass = op("SUBTRACT", window, frame)
-    shade = op("MULTIPLY_ADD", op("MINIMUM", op("DIVIDE", h, 0.7), 1.0), 0.2)
-    shade.node.inputs[2].default_value = 0.8
-    wall = nt.nodes.new("ShaderNodeMix")
-    wall.data_type = "RGBA"
-    wall.blend_type = "MULTIPLY"
-    wall.inputs["Factor"].default_value = 1.0
-    wall.inputs["A"].default_value = (*(c * PLASTER for c in rgb), 1)
-    grey = nt.nodes.new("ShaderNodeCombineXYZ")
-    for k in ("X", "Y", "Z"):
-        nt.links.new(shade, grey.inputs[k])
-    nt.links.new(grey.outputs[0], wall.inputs["B"])
-    colour = wall.outputs["Result"]
-    if shutters:
-        leaf = op("MULTIPLY", either(between(cell, 0.28, 0.78), between(cell, 2.22, 2.72)), rows)
-        slat = op("MULTIPLY_ADD", op("GREATER_THAN", op("FRACT", op("MULTIPLY", y, 14.0)), 0.5), 0.15)
-        slat.node.inputs[2].default_value = 0.85
-        paint = nt.nodes.new("ShaderNodeMix")
-        paint.data_type = "RGBA"
-        paint.blend_type = "MULTIPLY"
-        paint.inputs["Factor"].default_value = 1.0
-        paint.inputs["A"].default_value = (0.30, 0.38, 0.32, 1)
-        comb = nt.nodes.new("ShaderNodeCombineXYZ")
-        for k in ("X", "Y", "Z"):
-            nt.links.new(slat, comb.inputs[k])
-        nt.links.new(comb.outputs[0], paint.inputs["B"])
-        colour = mix(leaf, colour, paint.outputs["Result"])
-    colour = mix(frame, colour, (0.9, 0.9, 0.9))
-    colour = mix(glass, colour, (0.1, 0.13, 0.17))
+    p.inputs["Roughness"].default_value = rough
+    p.inputs["Metallic"].default_value = metal
+    p.inputs["Specular IOR Level"].default_value = 0.5 if rough < 0.7 else 0.1
+    t = nt.nodes.new("ShaderNodeAttribute")
+    t.attribute_type, t.attribute_name = "GEOMETRY", "tint"
+    colour = t.outputs["Color"]
+    if slats or foot:
+        up = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(nt.nodes.new("ShaderNodeUVMap").outputs["UV"], up.inputs[0])
+        height = up.outputs["Y"]
+        if slats:
+            wrap = nt.nodes.new("ShaderNodeMath")
+            wrap.operation = "MULTIPLY"
+            wrap.inputs[1].default_value = slats
+            nt.links.new(height, wrap.inputs[0])
+            fract = nt.nodes.new("ShaderNodeMath")
+            fract.operation = "FRACT"
+            nt.links.new(wrap.outputs[0], fract.inputs[0])
+            height = fract.outputs[0]
+        shade = nt.nodes.new("ShaderNodeMapRange")
+        shade.inputs["From Max"].default_value = 0.3 if slats else 0.7
+        shade.inputs["To Min"].default_value, shade.inputs["To Max"].default_value = (0.65, 0.95) if slats else (0.8, 1.0)
+        nt.links.new(height, shade.inputs["Value"])
+        scale = nt.nodes.new("ShaderNodeVectorMath")
+        scale.operation = "SCALE"
+        nt.links.new(colour, scale.inputs[0])
+        nt.links.new(shade.outputs["Result"], scale.inputs["Scale"])
+        colour = scale.outputs["Vector"]
     nt.links.new(colour, p.inputs["Base Color"])
-    rough = op("MULTIPLY_ADD", glass, -0.87)
-    rough.node.inputs[2].default_value = 0.95
-    nt.links.new(rough, p.inputs["Roughness"])
-    spec = op("MULTIPLY_ADD", glass, 0.4)
-    spec.node.inputs[2].default_value = 0.1
-    nt.links.new(spec, p.inputs["Specular IOR Level"])
     return m
+
+
+def floats(text, width):
+    """An array of the export's neighbours.json: base64 of 32-bit floats, `width` to a row."""
+    return np.frombuffer(base64.b64decode(text), dtype="<f4").reshape(-1, width).astype(np.float64)
+
+
+def solid(scene, name, verts, faces, uvs, tints, mat):
+    """An object of arrays: vertices in the page's axes, faces of as many corners each, a UV per corner, a tint per face."""
+    me = bpy.data.meshes.new(name)
+    n, k = faces.shape
+    me.vertices.add(len(verts))
+    me.vertices.foreach_set("co", np.column_stack([verts[:, 0], -verts[:, 2], verts[:, 1]]).ravel())
+    me.loops.add(n * k)
+    me.loops.foreach_set("vertex_index", faces.ravel().astype(np.int32))
+    me.polygons.add(n)
+    me.polygons.foreach_set("loop_start", np.arange(0, n * k, k, dtype=np.int32))
+    me.update(calc_edges=True)
+    me.uv_layers.new(name="UVMap").data.foreach_set("uv", uvs.ravel())
+    me.attributes.new("tint", "FLOAT_COLOR", "FACE").data.foreach_set("color", np.column_stack([tints, np.ones(n)]).ravel())
+    me.materials.append(mat)
+    scene.collection.objects.link(bpy.data.objects.new(name, me))
+
+
+def facades(scene, ctx):
+    """The neighbours' walls, doors and windows exactly as the viewer builds them: the page's own geometry, which
+    export.py wrote beside the context's files (#125). Returns the walls' corners (page axes) and the renders' colours."""
+    with open(os.path.join(ctx, "neighbours.json"), encoding="utf-8") as f:
+        doc = json.load(f)
+    if not doc["walls"]:
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    pos, look = floats(doc["walls"]["position"], 3), floats(doc["walls"]["look"], 4)
+    solid(scene, "neighbours-walls", pos, np.arange(len(pos)).reshape(-1, 3), np.column_stack([pos[:, 0], look[:, 3]]),
+          look[::3, :3] * PLASTER, tinted("neighbours-render", foot=True))
+    count = {}
+    for name, part in doc["parts"].items():
+        rough, metal, slats = PARTS[name]
+        m = floats(part["matrix"], 16).reshape(-1, 4, 4)  # column-major: along, up, out, the centre
+        tint = floats(part["colour"], 3)
+        if name == "glass":
+            tint = np.tile(srgb(GLASS), (len(m), 1))
+        elif name == "reveal":
+            tint = tint * PLASTER
+        corners = np.array([[-0.5, -0.5, 0], [0.5, -0.5, 0], [0.5, 0.5, 0], [-0.5, 0.5, 0]]) if name in PLANES else BOX
+        faces = np.array([[0, 1, 2, 3]]) if name in PLANES else BOX_FACES
+        verts = np.einsum("cj,njk->nck", np.column_stack([corners, np.ones(len(corners))]), m)[:, :, :3]
+        height = (corners[:, 1] + 0.5)[None, :] * np.linalg.norm(m[:, 1, :3], axis=1)[:, None]
+        all_faces = (faces[None] + (np.arange(len(m)) * len(corners))[:, None, None]).reshape(-1, 4)
+        up = height.ravel()[all_faces]
+        solid(scene, f"neighbours-{name}", verts.reshape(-1, 3), all_faces, np.stack([np.zeros_like(up), up], axis=2),
+              np.repeat(tint, len(faces), axis=0), tinted(f"neighbours-{name}", rough, metal, slats))
+        count[name] = len(m)
+    log(f"outside: the viewer's facades: {len(pos) // 3} wall triangles, "
+        + ", ".join(f"{v} {k}" for k, v in count.items()))
+    return pos, look[:, :3]
 
 
 def roof_colour(photo, R, local):
@@ -547,54 +565,40 @@ class Mesh:
         return me
 
 
-def neighbours(scene, ctx, meta, place, site, alt):
-    """The swissBUILDINGS3D houses around the plot, the walls as the viewer draws them (context.js): a render from a
-    Swiss palette, rows of windows, shutters on a third of them. A roof with the backend's spec (#145, roofs.py) wears
-    its cover, ridge caps, gutters, flat finish, parapets, solar modules and roof equipment as the viewer draws them;
-    without one (surroundings fetched before #143), its colour on the aerial photo."""
-    mats = [facade_material(f"facade-{k}-{sh}", rgb, sh) for sh in (0, 1) for k, rgb in enumerate(RENDERS)]
+def neighbours(scene, ctx, meta, place):
+    """The houses around the plot: their walls, doors and windows from the viewer's page (facades), their roofs drawn
+    here. A roof with the backend's spec (#145, roofs.py) wears its cover, ridge caps, gutters, flat finish, parapets,
+    solar modules and roof equipment as the viewer draws them; without one (surroundings fetched before #143), its
+    colour on the aerial photo."""
+    corners, renders = facades(scene, ctx)
+    near = KDTree(len(corners))
+    for k, (x, y, z) in enumerate(corners):
+        near.insert(to_blender(x, y, z), k)
+    near.balance()
+    mats = []
     slots = roofs.Slots(mats)
     photo = np.asarray(Image.open(os.path.join(ctx, meta["photo"]["file"])).convert("RGB"))
-    R = meta["radius"]
-    N, step = meta["terrain"]["size"], meta["terrain"]["step"]
-
-    def ground_at(lx, lz):
-        i = min(max(round((lx + R) / step), 0), N - 1)
-        j = min(max(round((lz + R) / step), 0), N - 1)
-        return float(alt[j, i])
-
     mesh = Mesh()
     n, drawn = 0, {"specs": 0, "ridges": 0, "gutters": 0, "panels": 0, "parapets": 0, "props": 0}
     for b in json.load(open(os.path.join(ctx, meta["buildings"]["file"]), encoding="utf-8"))["buildings"]:
         local = [b["positions"][k:k + 3] for k in range(0, len(b["positions"]), 3)]
         pts = [place(*q) for q in local]
-        if within(sum(pts, Vector()) / len(pts), site):  # the old state of the plot
+        roof_tris, wall_tris = roofs.drawn_as(b)
+        # the viewer leaves out the houses that stand on the scene's own ground, the old state of the plot
+        found = [near.find(pts[k]) for k in (wall_tris[0] if wall_tris else ())]
+        if not found or any(at is None or gap > 0.05 for _, at, gap in found):
             continue
-        # the survey's walls reach under the ground (#140): the rows of windows start from the lowest ground
-        # around the house, not from the walls' foot
-        low = min(local, key=lambda q: ground_at(q[0], q[2]))
-        foot = max(min(q.z for q in pts), place(low[0], ground_at(low[0], low[2]), low[2]).z)
         base = mesh.add(pts)
-        key = sum(ord(ch) * 31 ** k for k, ch in enumerate(str(b["id"])))
-        wall = key % len(RENDERS) + (len(RENDERS) if (key >> 8) % 3 == 0 else 0)
         if isinstance(b.get("roof_spec"), dict):
-            roof_tris, wall_tris = roofs.drawn_as(b)
-            render = tuple(c * PLASTER for c in RENDERS[key % len(RENDERS)])
+            render = tuple(float(c) * PLASTER for c in renders[found[0][1]])
             for k, v in roofs.dress_roof(mesh, slots, base, pts, roof_tris, b, place, render).items():
                 drawn[k] += v
             drawn["specs"] += 1
         else:
-            roof_tris = [b["roof"][t:t + 3] for t in range(0, len(b["roof"]), 3)]
-            wall_tris = [b["wall"][t:t + 3] for t in range(0, len(b["wall"]), 3)]
             roof = len(mats)
-            mats.append(material(f"roof-{b['id']}", roof_colour(photo, R, local), 0.75, 0.3))
+            mats.append(material(f"roof-{b['id']}", roof_colour(photo, meta["radius"], local), 0.75, 0.3))
             for ids in roof_tris:
                 mesh.face([base + k for k in ids], roof, [(0.0, 0.0)] * 3)
-        for ids in wall_tris:
-            a, bb, cc = (pts[k] for k in ids)
-            nrm = (bb - a).cross(cc - a)
-            along = Vector((-nrm.y, nrm.x, 0.0)).normalized() if nrm.xy.length > 1e-9 else Vector((1, 0, 0))
-            mesh.face([base + k for k in ids], wall, [(pts[k].dot(along), pts[k].z - foot) for k in ids])
         n += 1
     scene.collection.objects.link(bpy.data.objects.new("neighbours", mesh.build("neighbours", mats)))
     log(f"outside: roofs from the spec on {drawn['specs']} of {n} neighbours ({drawn['ridges']} ridge runs, "
@@ -1197,9 +1201,9 @@ def build(blend, out_dir, ctx=None, site=None, with_surroundings=True, name="out
                 im.pack()
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, f"{name}.blend"))
     # "roofs": the context's buildings.roofs this build drew (#143); the service builds it again when the context's
-    # differs (deploy/modal_photo.py _stale_roofs)
+    # differs (deploy/modal_photo.py _stale_surroundings)
     doc = {"views": views, "trees": trees, "hedge_m2": round(area), "north": north, "context": loaded,
-           "roofs": roofs_drawn, "seconds": round(time.time() - t0, 1)}
+           "roofs": roofs_drawn, "alignment": al if loaded else None, "seconds": round(time.time() - t0, 1)}
     with open(os.path.join(out_dir, f"{name}.json"), "w", encoding="utf-8") as f:
         json.dump(doc, f, indent=1)
     log(f"outside: {len(views)} viewpoints, {len(trees)} trees, hedges {area:.0f} m2, {stepped} overlapping faces "

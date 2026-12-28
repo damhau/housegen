@@ -1,14 +1,17 @@
 """A saved version's house as a GLB plus its rooms, from its scene page loaded headless on the GPU.
 
-    python export.py <scene page url> <out dir>
+    python export.py <scene page url> <out dir> [--context <url>] [--no-house]
 
 Writes house.glb and rooms.json ({"style": the house style src/style.js names or null, "rooms": the floor plans'
 rooms with their storey level}). Lamps the light budget
 hides are real lights for a path tracer; instanced foliage (Blender's importer makes one object per card)
-and custom-shader meshes are left out. The app's scene pages need a session or a token: RENDER_SERVICE_TOKEN
+and custom-shader meshes are left out. With --context (the project's surroundings, a folder with context.json), also
+neighbours.json: the neighbours' walls, doors and windows as the page's own renderer builds them (#125), so a photo
+shows the ones the viewer does. --no-house writes that file alone. The app's scene pages need a session or a token: RENDER_SERVICE_TOKEN
 from the environment goes to the page's host as the app's token cookie, and to no other host.
 """
 
+import argparse
 import asyncio
 import json
 import os
@@ -41,6 +44,28 @@ EXPORT = """async () => {
   a.click();
   return { bytes: glb.byteLength, skipped };
 }"""
+NEIGHBOURS = """async (url) => {
+  if ((await fetch(new URL('context.json', url))).status === 404) return null;
+  const { housekit } = JSON.parse(document.querySelector('script[type=importmap]').textContent).imports;
+  const beside = (name) => new URL(name, new URL(housekit, location.href)).href;
+  // renderers before 2026-11-19-v40 draw no doors or windows of their own: the working kit's
+  const own = (await fetch(beside('neighbours.js'), { method: 'HEAD' })).ok;
+  const { loadContext } = await import(own ? beside('context.js') : '/kit/context.js');
+  const { default: house } = await import('housekit');
+  const { group } = await loadContext(url, { houseGroup: window.__house.houseGroup, heightAt: house.groundY });
+  const packed = (list) => {
+    const bytes = new Uint8Array(new Float32Array(list).buffer);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  };
+  const walls = group.getObjectByName('Surroundings: walls')?.geometry.attributes;
+  const parts = {};
+  for (const m of group.getObjectByName('Surroundings: doors and windows')?.children ?? []) {
+    parts[m.userData.part] = { matrix: packed(m.instanceMatrix.array), colour: packed(m.instanceColor.array) };
+  }
+  return { walls: walls ? { position: packed(walls.position.array), look: packed(walls.wallLook.array) } : null, parts };
+}"""
 GL_PROBE = "() => window.__house.gl"
 # the scene's own file, whatever its renderer: a version drawn by a kit without styles still names the one it wants
 STYLE = """async () => {
@@ -60,7 +85,7 @@ def token_cookie(url: str, token: str) -> list[dict]:
              "secure": parts.scheme == "https", "sameSite": "Lax"}]
 
 
-async def export(url: str, out: Path) -> dict:
+async def export(url: str, out: Path, context_url: str | None = None, house: bool = True) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True, args=ARGS)
@@ -73,16 +98,33 @@ async def export(url: str, out: Path) -> dict:
         # slower, not wrong: Modal gives no graphics driver on our plan
         if any(name in gl.lower() for name in ("swiftshader", "llvmpipe")):
             print(f"the export draws in software: {gl}", file=sys.stderr)
-        rooms = await page.evaluate("async () => (await window.__house.report()).rooms")
-        style = await page.evaluate(STYLE)
-        (out / "rooms.json").write_text(json.dumps({"style": style, "rooms": rooms}, ensure_ascii=False, indent=1),
-                                        encoding="utf-8")
-        async with page.expect_download(timeout=600_000) as dl:
-            res = await page.evaluate(EXPORT)
-        await (await dl.value).save_as(str(out / "house.glb"))
+        done = {"gl": gl}
+        if house:
+            done |= await export_house(page, out)
+        # after the house: loading the surroundings clips the scene's own ground
+        neighbours = await page.evaluate(NEIGHBOURS, context_url) if context_url else None
+        if neighbours:
+            (out / "neighbours.json").write_text(json.dumps(neighbours), encoding="utf-8")
         await browser.close()
-    return {"gl": gl, "bytes": res["bytes"], "skipped": res["skipped"], "rooms": len(rooms), "style": style}
+    return {**done, "neighbours": bool(neighbours)}
+
+
+async def export_house(page, out: Path) -> dict:
+    rooms = await page.evaluate("async () => (await window.__house.report()).rooms")
+    style = await page.evaluate(STYLE)
+    (out / "rooms.json").write_text(json.dumps({"style": style, "rooms": rooms}, ensure_ascii=False, indent=1),
+                                    encoding="utf-8")
+    async with page.expect_download(timeout=600_000) as dl:
+        res = await page.evaluate(EXPORT)
+    await (await dl.value).save_as(str(out / "house.glb"))
+    return {"bytes": res["bytes"], "skipped": res["skipped"], "rooms": len(rooms), "style": style}
 
 
 if __name__ == "__main__":
-    print(json.dumps(asyncio.run(export(sys.argv[1], Path(sys.argv[2])))))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("url")
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--context")
+    parser.add_argument("--no-house", action="store_true")
+    a = parser.parse_args()
+    print(json.dumps(asyncio.run(export(a.url, a.out, a.context, not a.no_house))))

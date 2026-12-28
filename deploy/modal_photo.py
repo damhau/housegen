@@ -117,9 +117,10 @@ def _outside(d: Path, exteriors: str | None) -> tuple[str | None, bool]:
     return name, bool(name) and (d / f"{name}.blend").exists() and (d / f"{name}.json").exists()
 
 
-def _stale_roofs(d: Path, exteriors: str | None, context_url: str | None) -> bool:
-    """Whether the surroundings build on the volume drew other neighbours' roofs than the context holds now (#145):
-    context.json's buildings.roofs (the backend sets it once it decided each neighbour's roof_spec, #143) against
+def _stale_surroundings(d: Path, exteriors: str | None, context_url: str | None) -> bool:
+    """Whether the surroundings build on the volume drew the house placed elsewhere, or other neighbours' roofs, than
+    the context says now (#145): context.json's alignment, and its
+    buildings.roofs (the backend sets it once it decided each neighbour's roof_spec, #143) against
     the one the build recorded. False without such a build, or when the context cannot be read: the build stands."""
     import json
     import urllib.error
@@ -131,8 +132,8 @@ def _stale_roofs(d: Path, exteriors: str | None, context_url: str | None) -> boo
         meta = json.loads(_get(context_url, "context.json", 30))
     except (urllib.error.URLError, OSError, ValueError):
         return False
-    drawn = json.loads((d / f"{name}.json").read_text()).get("roofs")
-    return (meta.get("buildings") or {}).get("roofs") != drawn
+    drawn = json.loads((d / f"{name}.json").read_text())
+    return (meta.get("buildings") or {}).get("roofs") != drawn.get("roofs") or meta.get("alignment") != drawn.get("alignment")
 
 
 def _ready(d: Path, score: dict | None, exteriors: str | None) -> dict | None:
@@ -161,11 +162,14 @@ def prepare(
     t0 = time.time()
     volume.reload()
     d = Path(DATA, "cache", key)
-    stale = _stale_roofs(d, exteriors, context_url)
+    stale = _stale_surroundings(d, exteriors, context_url)
     ready = None if stale else _ready(d, score, exteriors)
     if ready:
         return {**ready, "cached": True, "seconds": round(time.time() - t0, 1)}
-    exported = None if (d / "house.blend").exists() else export.remote(scene_url, key)
+    house, (name, there) = not (d / "house.blend").exists(), _outside(d, exteriors)
+    # the neighbours come from the page too (#125)
+    around = context_url if name == OUTSIDE["surroundings"] and (stale or not there) else None
+    exported = export.remote(scene_url, key, around, house) if house or around else None
     built = blender.remote(key, context_url, site, exteriors, score, stale)
     return {
         **built,
@@ -185,8 +189,9 @@ def _gpu(device: str, choices: list[str]) -> str:
 
 @app.function(image=image, gpu=EXPORT_GPU, cpu=4.0, memory=16384, timeout=1800, volumes=volumes,
               scaledown_window=GPU_SCALEDOWN_S, secrets=[token])
-def export(scene_url: str, key: str) -> dict:
-    """The version's house as GLB and its rooms (export.py), onto the volume for `blender`."""
+def export(scene_url: str, key: str, context_url: str | None = None, house: bool = True) -> dict:
+    """The version's house as GLB and its rooms (export.py) unless `house` is False, and with `context_url` the
+    neighbours' walls and openings as the page builds them, onto the volume for `blender`."""
     import json
     import shutil
     import subprocess
@@ -194,7 +199,8 @@ def export(scene_url: str, key: str) -> dict:
 
     t0 = time.time()
     tmp = Path("/tmp", key)
-    p = subprocess.run([sys.executable, f"{CODE}/export.py", scene_url, str(tmp)], capture_output=True, text=True, check=False)
+    args = [scene_url, str(tmp), *(["--context", context_url] if context_url else []), *([] if house else ["--no-house"])]
+    p = subprocess.run([sys.executable, f"{CODE}/export.py", *args], capture_output=True, text=True, check=False)
     if p.returncode:
         raise RuntimeError(f"export failed: {p.stderr[-2000:]}")
     if p.stderr:
@@ -202,7 +208,9 @@ def export(scene_url: str, key: str) -> dict:
     exported = json.loads(p.stdout.strip().splitlines()[-1])
     out = Path(DATA, "cache", key, "export")
     out.mkdir(parents=True, exist_ok=True)
-    for name in ("house.glb", "rooms.json"):
+    for name in ("house.glb", "rooms.json", "neighbours.json"):
+        if not (tmp / name).exists():
+            continue
         shutil.copyfile(tmp / name, out / name)
     volume.commit()
     return {**exported, "gpu": _gpu(str(exported.get("gl") or ""), EXPORT_GPU), "seconds": round(time.time() - t0, 1)}
@@ -248,6 +256,8 @@ def blender(
         # house alone needs only the context's alignment (north); the surroundings need its files
         if context_url and _fetch_context(context_url, tmp / "context", files=exteriors != "house"):
             steps["outside"] += ["--context", str(tmp / "context")]
+            if exteriors != "house":
+                shutil.copyfile(d / "export" / "neighbours.json", tmp / "context" / "neighbours.json")
         if site:
             steps["outside"] += ["--site", f"{site[0]},{site[1]}"]
 

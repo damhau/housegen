@@ -1,4 +1,5 @@
 // The neighbours' doors and windows (#124): in proportion to each house, on its walls, the door toward the road.
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Blockers, FLAT_ROOF, PER_WINDOW, ROOF_TINTS, facadesOf, houseHash, openingMeshes, planOpenings, roofFamily, roofLook, roofTint } from "../neighbours.js";
@@ -258,4 +259,14 @@ test("roofTint: a real roof colour, never the photo's pale grey, varying from ho
   }
   assert.ok(new Set(tints.map((t) => t.map((v) => v.toFixed(3)).join())).size > 20);
   assert.deepEqual(roofTint([0.6, 0.48, 0.41], 12345), roofTint([0.6, 0.48, 0.41], 12345));
+});
+
+test("the photos know every part the openings are drawn with (#125)", () => {
+  const source = readFileSync(new URL("../../photo/blender/outside.py", import.meta.url), "utf-8");
+  const table = source.slice(source.indexOf("PARTS = {"), source.indexOf("}", source.indexOf("PARTS = {")));
+  const known = new Set([...table.matchAll(/"(\w+)": \(/g)].map((m) => m[1]));
+  assert.ok(known.size > 0);
+  const kit = readFileSync(new URL("../neighbours.js", import.meta.url), "utf-8");
+  const drawn = /const lists = \{([^}]*)\}/.exec(kit)[1].matchAll(/(\w+): \[\]/g);
+  assert.deepEqual([...drawn].map((m) => m[1]).filter((name) => !known.has(name)), []);
 });
