@@ -469,6 +469,7 @@ def solid(scene, name, verts, faces, uvs, tints, mat):
     me.polygons.add(n)
     me.polygons.foreach_set("loop_start", np.arange(0, n * k, k, dtype=np.int32))
     me.update(calc_edges=True)
+    me.shade_flat()  # a mesh built from arrays shades smooth: a box's shared corners read as rounded, dark to light
     me.uv_layers.new(name="UVMap").data.foreach_set("uv", uvs.ravel())
     me.attributes.new("tint", "FLOAT_COLOR", "FACE").data.foreach_set("color", np.column_stack([tints, np.ones(n)]).ravel())
     me.materials.append(mat)
