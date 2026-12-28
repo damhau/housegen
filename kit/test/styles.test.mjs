@@ -8,7 +8,7 @@ import * as house from "../house.js";
 import { DEFAULT_STYLE, FALLBACK, MAPS, ROLES, STYLES, look, setHouseStyle, styleName } from "../styles.js";
 import { FINISHES, WOODS } from "../lighting-parts.js";
 import { FLOOR_TILES, WALL_TILES } from "../finishes.js";
-import fx, { ACCENTS, BEDDING, FITTINGS, FURNITURE_TONES, HANDLES, MODELS, ROLES as PIECES, RUGS, SOFA_DRESSINGS, pickObject, resetObjects } from "../furnish.js";
+import fx, { dressSofa, ACCENTS, BEDDING, FITTINGS, FURNITURE_TONES, HANDLES, MODELS, ROLES as PIECES, RUGS, SOFA_DRESSINGS, pickObject, resetObjects } from "../furnish.js";
 import { FIXTURES } from "../lighting.js";
 import { BUILT_IN } from "../lighting-built-in.js";
 import interior, { FEATURE_WALLS } from "../interior.js";
@@ -306,6 +306,30 @@ test("a rug given no colour is the style's, a colour wins", () => {
   assert.equal(colour(fx.rug({ rug: "sand" })), sand, "the piece's own rug");
   setHouseStyle({ style: "contemporary", rooms: { Salon: { rug: "sand" } } });
   assert.equal(colour(fx.rug({ room: "Salon" })), sand, "a room's override");
+});
+
+test("the throw hangs clear of a seat cushion that bulges at its front", () => {
+  const sofa = new THREE.Group(), grey = fx.finish.weave("#888888");
+  const add = (geometry, x, y, z) => { const o = new THREE.Mesh(geometry, grey); o.position.set(x, y, z); sofa.add(o); return o; };
+  add(new THREE.BoxGeometry(2.2, 0.44, 0.9), 0, 0.22, 0);
+  add(new THREE.BoxGeometry(2.2, 0.45, 0.22), 0, 0.66, -0.34);
+  for (const k of [-1, 1]) add(new THREE.BoxGeometry(0.18, 0.62, 0.9), k * 1.01, 0.31, 0);
+  const belly = add(new THREE.CylinderGeometry(0.09, 0.09, 1.84, 32).rotateZ(Math.PI / 2), 0, 0.31, 0.42);
+  const cloth = dressSofa(sofa, { cushions: [], throw: "#a29e97" }).children.at(-1);
+  cloth.updateMatrixWorld(true);
+  sofa.updateMatrixWorld(true);
+  const p = cloth.geometry.attributes.position, ray = new THREE.Raycaster(), v = new THREE.Vector3();
+  let before = 0;
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i).applyMatrix4(cloth.matrixWorld);
+    if (v.y > 0.41) continue;
+    ray.set(new THREE.Vector3(v.x, v.y, 2), new THREE.Vector3(0, 0, -1));
+    const hit = ray.intersectObject(belly, false)[0];
+    if (!hit) continue;
+    before++;
+    assert.ok(v.z > hit.point.z, `at ${v.x.toFixed(2)}, ${v.y.toFixed(2)}: the cloth ${v.z.toFixed(3)}, the cushion ${hit.point.z.toFixed(3)}`);
+  }
+  assert.ok(before > 50, `the throw hangs in front of the cushion: ${before}`);
 });
 
 // a 5 x 4 living room (x 0..5, z 0..4) with a parametric sofa against its north wall

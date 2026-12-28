@@ -1025,6 +1025,7 @@ function floors(ctx) {
       let floor = walkFloor(poly, boxes), parts = walkAreas(floor);
       for (let what of choose(plans, `${room.name}|floor`)) {
         if (placed >= budget) break;
+        if (what === "pouf" && room.use === "dining") continue; // wedged between the wall and a chair (#119)
         if (what === "plant" && plant) what = "vase";
         let pick = null, r = 0.3, h = 1.3, reach = FLOOR_PLANT;
         if (what === "plant") h = choose([1.5, 1.05, 1.15], `${room.name}|floor-plant`);

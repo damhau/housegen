@@ -1398,12 +1398,13 @@ async function pottedPlant(role, { height, room, spread } = {}) {
  * A cloth draped over a bed (the interior pilot's): a sheet `width` wide from z0 to z1 at height `y`, falling `side`
  * at its sides and `foot` at its far end, with a little waviness.
  */
+const FALL = { span: 0.075, power: 1.3 };
 function drape(width, z0, z1, y, material, { side = 0.17, foot = 0.14, wave = 1 } = {}) {
   const nx = 48, nz = 44, pos = [], uv = [], idx = [];
   for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
     const u = i / nx, v = j / nz, x = (u - 0.5) * width, z = z0 + v * (z1 - z0);
     const s = Math.pow(Math.max(0, (Math.abs(u - 0.5) - 0.425) / 0.075), 1.3);
-    const f = Math.pow(Math.max(0, (v - 0.925) / 0.075), 1.3);
+    const f = Math.pow(Math.max(0, (v - 1 + FALL.span) / FALL.span), FALL.power);
     const waves = wave * (0.007 * Math.sin(x * 31 + z * 8) + 0.009 * Math.sin(x * 13 - z * 16));
     pos.push(x, y + waves - side * s - foot * f, z);
     uv.push(u * width, v * (z1 - z0));
@@ -1543,7 +1544,8 @@ export function measureSofa(sofa) {
   const left = Math.max(faces[-1], backed(-1) - 0.05), right = Math.min(faces[1], backed(1) + 0.05);
   // a cushion of the model's own already there
   const taken = (x, z, half) => [x - half, x, x + half].some((xx) => (down(xx, z)?.y ?? seatY) > seatY + 0.1);
-  return { toWorld, box, floorY: box.min.y, seatY, backZ, frontZ, mid, left, right, arms, down, seatAt, taken };
+  const face = (x, y) => cast([x, y, ahead], [0, 0, -1])?.z ?? null;
+  return { toWorld, box, floorY: box.min.y, seatY, backZ, frontZ, mid, left, right, arms, down, seatAt, taken, face };
 }
 
 /**
@@ -1555,7 +1557,7 @@ export function measureSofa(sofa) {
 export function dressSofa(sofa, dress) {
   const s = measureSofa(sofa);
   if (!s) return null;
-  const { seatY, backZ, frontZ, mid, left, right, seatAt, taken } = s;
+  const { seatY, backZ, frontZ, mid, left, right, seatAt, taken, face } = s;
   const inner = right - left;
   const g = new THREE.Group();
   const colours = inner < 1.2 ? [dress.cushions[0], dress.cushions.at(-1)] : dress.cushions;
@@ -1575,7 +1577,17 @@ export function dressSofa(sofa, dress) {
     const tx = [right - 0.1 - tw / 2, left + 0.1 + tw / 2].find((x) => !taken(x, (mid + frontZ) / 2, tw / 2));
     if (tx != null) {
       const ty = Math.max(seatAt(tx - tw / 3, mid), seatAt(tx + tw / 3, mid), seatAt(tx, (mid + frontZ) / 2)) + 0.015;
-      const cloth = drape(tw, backZ + 0.16, frontZ + 0.04, ty, finish.weave(dress.throw), { side: 0.015, foot: Math.min(0.3, ty - 0.1), wave: 0.6 });
+      const z0 = backZ + 0.16, foot = Math.min(0.3, ty - 0.1);
+      // the hanging end clears the front of the seat all the way down: a full cushion bulges below its top edge
+      let z1 = frontZ + 0.04;
+      for (let d = 0.02; d < foot; d += 0.03) {
+        const inset = (1 - Math.pow(d / foot, 1 / FALL.power)) * FALL.span * (z1 - z0);
+        for (const x of [tx - tw * 0.45, tx, tx + tw * 0.45]) {
+          const z = face(x, ty - d);
+          if (z != null && z < frontZ + 0.12) z1 = Math.max(z1, z + 0.012 + inset);
+        }
+      }
+      const cloth = drape(tw, z0, z1, ty, finish.weave(dress.throw), { side: 0.015, foot, wave: 0.6 });
       cloth.position.x = tx;
       g.add(cloth);
     }

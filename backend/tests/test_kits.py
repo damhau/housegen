@@ -17,7 +17,7 @@ from housegen.projects.models import Project
 from housegen.render import kits
 
 BASELINE = "2026-09-12-baseline"
-LATEST = "2026-12-28-v52"  # the newest snapshot
+LATEST = "2026-12-28-v53"  # the newest snapshot
 VIEWER = "2026-12-27-v50"  # the viewer's default (index.json "viewer"), set when a reviewed snapshot is approved
 
 
