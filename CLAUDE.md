@@ -47,7 +47,8 @@ deploy/    k8s.yaml, cloudrun_render.sh (GPU render service on Cloud Run), modal
   used as a final check (`CRITIC_MAX_ITERATIONS`, default 2).
 - Both providers must keep parity: Anthropic Messages API and OpenAI **Responses** API (Chat Completions refuses
   tools + reasoning on gpt-6-astra). Reasoning items are replayed verbatim (`Message.raw`). Both stream.
-- Effort is per role (`BUILDER_EFFORT=xhigh`, `CRITIC_EFFORT=medium`: the critic compares pictures by eye, see #11). `LLM_MAX_TOKENS` is large because reasoning
+- Effort is per role (`BUILDER_EFFORT=xhigh`, `CRITIC_EFFORT=medium`: the critic compares pictures by eye, see #11;
+  `EDIT_EFFORT=medium` caps the builder in a modification, `CHAT_EFFORT=medium`). `LLM_MAX_TOKENS` is large because reasoning
   tokens count against `max_output_tokens` on OpenAI.
 - Photos: 4 optional labelled façades (north/south/east/west = the façade the photo SHOWS) + unlimited extras
   (`side="other"`), downscaled to 1600 px on upload. Photos are optional altogether: without any, an `intake` job
@@ -91,6 +92,9 @@ deploy/    k8s.yaml, cloudrun_render.sh (GPU render service on Cloud Run), modal
   `backend/scripts/look_sheet.py` on a real project and LOOK at the sheet before it lands.
 
 ## Gates (run before saying "done")
+
+`cd backend && uv run python devtools/gates.py` runs those of the folders that changed since they last passed. Before a
+push, `can_push` (the `housegen-dev` MCP server, `backend/devtools/mcp`) says whether a job runs on dev.
 
 ```bash
 cd backend  && uv run ruff check . && uv run ruff format . && uv run mypy src/ && uv run pytest -q

@@ -107,7 +107,8 @@ to run from the same image on a machine with a GPU; the app sends every render t
 `deploy/cloudrun_render.sh` deploys it on Google Cloud Run (an L4 that scales to zero, billed per second: about
 $1 an hour while it runs); its header is the runbook. `deploy/modal_render.py` does the same on Modal, where the
 Starter and Team plans no longer give the graphics driver: a browser there draws in software. The service loads scenes from the app's `RENDER_BASE_URL`, which
-must then be the app's public URL. `GET /health` on the service reports the WebGL renderer string:
+must then be the app's public URL. It keeps the pages of the last scenes open, and a job that has just edited its scene
+has the new page opened (`POST /ahead`) while the model is still writing its next call (#72). `GET /health` on the service reports the WebGL renderer string:
 `ANGLE (NVIDIA, …` means the GPU draws, `SwiftShader` or `llvmpipe` means it does not; the app then logs `render.remote.software`.
 
 ### Listing photos (optional)
@@ -397,6 +398,7 @@ returns the defaults a project without settings runs with.
 | `OPENAI_BASE_URL` | | any OpenAI-compatible endpoint |
 | `BUILDER_MODEL`, `CRITIC_MODEL` | `claude-opus-5` / `gpt-6-astra` | per-role model |
 | `BUILDER_EFFORT`, `CRITIC_EFFORT` | `xhigh`, `medium` | reasoning effort per role (OpenAI none…xhigh, Anthropic low…max) |
+| `EDIT_EFFORT`, `CHAT_EFFORT` | `medium`, `medium` | the same for a modification (at most this, whatever the project builds with) and for the conversation's turn |
 | `LLM_MAX_TOKENS` | 96000 | per-turn output cap (reasoning tokens count against it on OpenAI) |
 | `BUILDER_MAX_STEPS` | 60 | tool calls per builder pass |
 | `BUILDER_PRUNE_ABOVE_TOKENS` | 240000 | drop old render screenshots from the builder's history once a prompt exceeds this (0 = never); a prune costs a prompt-cache miss. gpt-6-astra bills a prompt over 272k at twice the input price, so this stays under it |
@@ -441,6 +443,19 @@ returns the defaults a project without settings runs with.
 ```bash
 cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy src/ && uv run pytest -x
 cd frontend && npm run typecheck && npm run build
+```
+
+`uv run python devtools/gates.py` (in `backend/`) runs them for the folders that changed since they last passed.
+
+### Tools for Claude Code sessions
+
+`backend/devtools/mcp/server.py` is a local MCP server with three read-only tools (#69): `render_check` (pictures of a
+saved version on dev from the GPU render service; it refuses a service that draws in software), `dev_jobs` (what dev
+runs now) and `can_push` (warns about jobs at work on dev and gates not passed since the last change). It needs
+`RENDER_SERVICE_URL`, `RENDER_SERVICE_TOKEN` and the read-only token. Register it in `.mcp.json` at the root:
+
+```json
+{"mcpServers": {"housegen-dev": {"command": "uv", "args": ["run", "--project", "backend", "python", "backend/devtools/mcp/server.py"]}}}
 ```
 
 ## Adding a tool to the agent
