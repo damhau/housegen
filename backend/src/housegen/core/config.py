@@ -121,6 +121,7 @@ class Settings(BaseSettings):
     PLAN_DPI: int = 150  # scanned sheets at 1:100 need this for dimension strings to stay legible
 
     # renderer
+    IMPORT_MAX_MB: int = 1000  # a project archive (#34); twice that once unpacked
     RENDER_BASE_URL: str = ""  # defaults to http://HOST:PORT
     # The renderer snapshot (kit/versions/<name>) the build path draws with: the builder's
     # renders, the critic's pairs and the version pictures. Empty = the one pinned in

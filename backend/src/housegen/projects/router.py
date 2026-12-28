@@ -6,6 +6,7 @@ import logging
 import secrets
 import shutil
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Annotated
@@ -30,7 +31,7 @@ from housegen.core.exceptions import ConflictError, InvalidInputError, NotFoundE
 from housegen.jobs import pictures as job_pictures
 from housegen.jobs.manager import job_manager
 from housegen.limits import service as limits
-from housegen.projects import crud
+from housegen.projects import archive, crud
 from housegen.projects.export import scene_assets, write_scene_zip
 from housegen.projects.models import ChatMessage, Job, Project
 from housegen.projects.schemas import (
@@ -297,6 +298,50 @@ async def create_project(
         "projects.create.succeeded", extra={"project_id": project.id, "pages": project.plan_pages}
     )
     return _project_out(project)
+
+
+@router.post("/import", status_code=201)
+async def import_project(
+    session: DbSession,
+    access: CurrentAccess,
+    # a list for the generated client, as in create_project
+    archives: Annotated[list[UploadFile], File(description="one project archive", max_length=1)],
+) -> ProjectOut:
+    """A new project from an archive (`GET /projects/{id}/archive`), in the caller's organisation."""
+    archive_file = archives[0]
+    limit = get_settings().IMPORT_MAX_MB * 1024 * 1024
+    if (archive_file.size or 0) > limit:
+        raise InvalidInputError(f"the archive is larger than {get_settings().IMPORT_MAX_MB} MB")
+    folder, text = await anyio.to_thread.run_sync(
+        archive.unpack_archive, archive_file.file, limit * 2
+    )
+    project_id: str | None = None
+    try:
+        project = await archive.add_project(session, folder, text, access.organisation.id)
+        project_id = project.id
+        await session.refresh(project)
+        # what the pages will show, built before anything is kept: a manifest that cannot be shown
+        # is refused here
+        out = _project_out(project)
+        for job in await crud.list_jobs(session, project.id):
+            JobOut.model_validate(job)
+        for message in await crud.list_chat(session, project.id):
+            _chat_out(message, ProjectStorage(project.id))
+        await session.commit()
+    except BaseException as e:
+        await session.rollback()
+        shutil.rmtree(folder, ignore_errors=True)
+        if project_id:
+            shutil.rmtree(ProjectStorage(project_id).root, ignore_errors=True)
+        if isinstance(e, (ValueError, TypeError, KeyError, AttributeError)):
+            logger.warning("projects.import.refused", extra={"error": str(e)[:300]})
+            raise InvalidInputError("the archive's manifest does not describe a project") from e
+        raise
+    logger.info(
+        "projects.import.succeeded",
+        extra={"project_id": project_id, "versions": len(out.versions)},
+    )
+    return out
 
 
 @router.get("/{project_id}")
@@ -811,6 +856,25 @@ async def restyle_version(
     return _project_out(project)
 
 
+@router.post("/{project_id}/versions/{number}/clear-interior")
+async def clear_interior(session: DbSession, project_id: str, number: int) -> ProjectOut:
+    """Save a furnished version without its interior as a new version, with no run (#118): the outside
+    stays as it is, exterior changes made since the furnishing included. Restore undoes it."""
+    project = await crud.get_project(session, project_id)
+    await crud.get_version(session, project_id, number)
+    if await crud.active_job(session, project_id, pipeline.SCENE_KINDS):
+        raise ConflictError("a job is running for this project")
+    if not pipeline.has_interior(ProjectStorage(project_id).versions_dir / str(number)):
+        raise InvalidInputError(f"version {number} has no interior")
+    n = await pipeline.clear_interior_to(session, project_id, number)
+    await session.commit()
+    await session.refresh(project)
+    logger.info(
+        "versions.interior_cleared", extra={"project_id": project_id, "from": number, "to": n}
+    )
+    return _project_out(project)
+
+
 @router.get("/{project_id}/files")
 async def scene_files(
     session: DbSession, project_id: str, version: int | None = None
@@ -844,5 +908,26 @@ async def export_zip(
         path,
         media_type="application/zip",
         filename=f"{project.name.replace(' ', '_')}-v{version or project.current_version}.zip",
+        background=BackgroundTask(path.unlink, missing_ok=True),
+    )
+
+
+@router.get("/{project_id}/archive", response_class=FileResponse, include_in_schema=False)
+async def archive_zip(session: DbSession, project_id: str) -> FileResponse:
+    """The whole project as one file `POST /projects/import` reads, here or on another server (#34)."""
+    project = await crud.get_project(session, project_id)
+    manifest = archive.manifest_of(
+        project,
+        await crud.list_jobs(session, project_id),
+        await crud.list_chat(session, project_id),
+        datetime.now(UTC),
+    )
+    path = await anyio.to_thread.run_sync(
+        archive.write_archive, ProjectStorage(project_id), manifest
+    )
+    return FileResponse(
+        path,
+        media_type="application/zip",
+        filename=f"{project.name.replace(' ', '_')}.housegen.zip",
         background=BackgroundTask(path.unlink, missing_ok=True),
     )

@@ -7,6 +7,7 @@ data/projects/<id>/
     scene/                 working copy (index.html + src/*.js)
     versions/<n>/          snapshot of scene/ + renders/<view>.jpg
     jobs/<job>/renders/    each `render` event's pictures, <seq>-<view>.jpg (#121)
+    seed.txt               an imported project's furniture seed (#34)
 
 Projects created before #10 had plan.pdf + plan/page-N.png; `migrate_plan_layout` moves them
 to plans/1/ once at startup so there is a single layout.

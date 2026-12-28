@@ -55,13 +55,14 @@ from housegen.agent.tools import (
 from housegen.agent.workspace import Workspace
 from housegen.core.config import Settings, get_settings
 from housegen.core.db import session_factory
-from housegen.core.exceptions import TooManyRequestsError
+from housegen.core.exceptions import ConflictError, TooManyRequestsError
 from housegen.jobs import pictures as job_pictures
 from housegen.jobs.manager import JobContext, JobManager
 from housegen.limits import service as limits
 from housegen.listing.job import listing
 from housegen.llm import Completion, ImagePart, Message, Usage, get_provider
 from housegen.projects import crud
+from housegen.projects.clear_interior import cleared
 from housegen.projects.models import Job
 from housegen.projects.schemas import questions_of, standard_views
 from housegen.projects.storage import PlanSheet, ProjectStorage
@@ -1858,8 +1859,47 @@ async def restyle_to(session: Any, project_id: str, number: int, style: str) -> 
     return n
 
 
+async def clear_interior_to(session: Any, project_id: str, number: int) -> int:
+    """A saved version without its interior, recorded as a new version with no run (#118). It is
+    loaded once before it is kept: a scene that no longer runs is refused, and the working copy goes
+    back to what it was. Returns the new version's number."""
+    project = await crud.get_project(session, project_id)
+    st = ProjectStorage(project_id)
+    files = cleared(st.scene_files(number))
+    kit = st.version_kit(number) or kit_with("interior.js")
+    st.restore(number)
+    try:
+        shutil.rmtree(st.scene_dir / "listing", ignore_errors=True)
+        (st.scene_dir / "report.json").unlink(missing_ok=True)
+        shutil.rmtree(st.scene_dir / "src")
+        for name, source in files.items():
+            (st.scene_dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (st.scene_dir / name).write_text(source, encoding="utf-8")
+        res = await renderer.render(st.page_url(kit), [], st.scene_dir / "renders", "high")
+        if res.errors or has_interior(st.scene_dir):
+            logger.warning(
+                "interior.clear_failed", extra={"project_id": project_id, "errors": res.errors[:3]}
+            )
+            raise ConflictError(
+                "the house does not load without its interior: "
+                f"{(res.errors or ['a module still uses the interior kit'])[0][:200]}"
+            )
+    except BaseException:
+        st.restore(project.current_version)
+        raise
+    n = st.next_version_number()
+    st.snapshot(n, kit=kit)
+    await crud.add_version(
+        session, project_id, n, "clear", "Interior cleared",
+        f"Version {number} without its rooms, furniture and lamps: the outside as it was.",
+    )  # fmt: skip
+    views = standard_views(False) if project.photos else standard_views(True)
+    _in_background(_restyle_pictures(project_id, n, kit, list(views)), f"clear-{project_id}-{n}")
+    return n
+
+
 async def _restyle_pictures(project_id: str, n: int, kit: str, views: list[str]) -> None:
-    """The rooms' pictures of a restyled version, drawn from its own page."""
+    """The pictures of a version made with no run, drawn from its own page."""
     st = ProjectStorage(project_id)
     url = st.page_url(kit, n)
     try:

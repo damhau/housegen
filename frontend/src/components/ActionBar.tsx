@@ -11,6 +11,8 @@ export type Action = {
   onSelect?: () => void
   /** a link (a download) instead of a click handler */
   href?: string
+  /** several downloads behind one button; the "More" menu lists them one by one */
+  links?: { label: string; href: string; title?: string }[]
   /** "~35 min · ~$8": next to the label */
   hint?: string | null
   title?: string
@@ -49,6 +51,21 @@ export function ActionBar({ actions, status, className }: { actions: Action[]; s
           </>
         )
         const title = a.title ?? (a.iconOnly ? a.label : undefined)
+        if (a.links) {
+          return (
+            <div key={a.id} className={cn(!a.primary && "hidden sm:block")}>
+              <Menu label={a.label} className={cn(buttonVariants({ variant, size }))} button={content}>
+                {(close) =>
+                  a.links?.map((l) => (
+                    <a key={l.href} href={l.href} role="menuitem" title={l.title} className={menuItemClass} onClick={close}>
+                      {l.label}
+                    </a>
+                  ))
+                }
+              </Menu>
+            </div>
+          )
+        }
         return a.href ? (
           <a key={a.id} href={a.href} className={cn(buttonVariants({ variant, size }), extra)} title={title} aria-label={a.iconOnly ? a.label : undefined}>
             {content}
@@ -66,7 +83,14 @@ export function ActionBar({ actions, status, className }: { actions: Action[]; s
               inMenu.map((a, i) => (
                 <React.Fragment key={a.id}>
                   {a.destructive && i > 0 && <MenuSeparator />}
-                  {a.href ? (
+                  {a.links ? (
+                    a.links.map((l) => (
+                      <a key={l.href} href={l.href} role="menuitem" className={menuItemClass} onClick={close}>
+                        {a.icon}
+                        {a.label}: {l.label}
+                      </a>
+                    ))
+                  ) : a.href ? (
                     <a href={a.href} role="menuitem" className={menuItemClass} onClick={close}>
                       {a.icon}
                       {a.menuLabel ?? a.label}

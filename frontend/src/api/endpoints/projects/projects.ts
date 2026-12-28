@@ -27,6 +27,7 @@ import type {
   BodyAddPlanDocument,
   BodyChatTurn,
   BodyCreateProject,
+  BodyImportProject,
   BodyInterior,
   BodyModify,
   ChatMessageOut,
@@ -243,6 +244,80 @@ export const useCreateProject = <TError = HTTPValidationError,
       > => {
 
       const mutationOptions = getCreateProjectMutationOptions(options);
+
+      return useMutation(mutationOptions, queryClient);
+    }
+    /**
+ * A new project from an archive (`GET /projects/{id}/archive`), in the caller's organisation.
+ * @summary Import Project
+ */
+export const getImportProjectUrl = () => {
+
+
+  
+
+  return `/api/v1/projects/import`
+}
+
+export const importProject = async (bodyImportProject: BodyImportProject, options?: RequestInit): Promise<ProjectOut> => {
+    const formData = new FormData();
+bodyImportProject.archives.forEach(value => formData.append(`archives`, value));
+
+  return httpClient<ProjectOut>(getImportProjectUrl(),
+  {      
+    ...options,
+    method: 'POST'
+    ,
+    body: 
+      formData,
+  }
+);}
+
+
+
+
+export const getImportProjectMutationOptions = <TError = HTTPValidationError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof importProject>>, TError,{data: BodyImportProject}, TContext>, request?: SecondParameter<typeof httpClient>}
+): UseMutationOptions<Awaited<ReturnType<typeof importProject>>, TError,{data: BodyImportProject}, TContext> => {
+
+const mutationKey = ['importProject'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+      
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof importProject>>, {data: BodyImportProject}> = (props) => {
+          const {data} = props ?? {};
+
+          return  importProject(data,requestOptions)
+        }
+
+        
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ImportProjectMutationResult = NonNullable<Awaited<ReturnType<typeof importProject>>>
+    export type ImportProjectMutationBody = BodyImportProject
+    export type ImportProjectMutationError = HTTPValidationError
+
+    /**
+ * @summary Import Project
+ */
+export const useImportProject = <TError = HTTPValidationError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof importProject>>, TError,{data: BodyImportProject}, TContext>, request?: SecondParameter<typeof httpClient>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof importProject>>,
+        TError,
+        {data: BodyImportProject},
+        TContext
+      > => {
+
+      const mutationOptions = getImportProjectMutationOptions(options);
 
       return useMutation(mutationOptions, queryClient);
     }
@@ -2168,6 +2243,80 @@ export const useRestyleVersion = <TError = HTTPValidationError,
       > => {
 
       const mutationOptions = getRestyleVersionMutationOptions(options);
+
+      return useMutation(mutationOptions, queryClient);
+    }
+    /**
+ * Save a furnished version without its interior as a new version, with no run (#118): the outside
+stays as it is, exterior changes made since the furnishing included. Restore undoes it.
+ * @summary Clear Interior
+ */
+export const getClearInteriorUrl = (projectId: string,
+    number: number,) => {
+
+
+  
+
+  return `/api/v1/projects/${projectId}/versions/${number}/clear-interior`
+}
+
+export const clearInterior = async (projectId: string,
+    number: number, options?: RequestInit): Promise<ProjectOut> => {
+  
+  return httpClient<ProjectOut>(getClearInteriorUrl(projectId,number),
+  {      
+    ...options,
+    method: 'POST'
+    
+    
+  }
+);}
+
+
+
+
+export const getClearInteriorMutationOptions = <TError = HTTPValidationError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof clearInterior>>, TError,{projectId: string;number: number}, TContext>, request?: SecondParameter<typeof httpClient>}
+): UseMutationOptions<Awaited<ReturnType<typeof clearInterior>>, TError,{projectId: string;number: number}, TContext> => {
+
+const mutationKey = ['clearInterior'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+      
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof clearInterior>>, {projectId: string;number: number}> = (props) => {
+          const {projectId,number} = props ?? {};
+
+          return  clearInterior(projectId,number,requestOptions)
+        }
+
+        
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ClearInteriorMutationResult = NonNullable<Awaited<ReturnType<typeof clearInterior>>>
+    
+    export type ClearInteriorMutationError = HTTPValidationError
+
+    /**
+ * @summary Clear Interior
+ */
+export const useClearInterior = <TError = HTTPValidationError,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof clearInterior>>, TError,{projectId: string;number: number}, TContext>, request?: SecondParameter<typeof httpClient>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof clearInterior>>,
+        TError,
+        {projectId: string;number: number},
+        TContext
+      > => {
+
+      const mutationOptions = getClearInteriorMutationOptions(options);
 
       return useMutation(mutationOptions, queryClient);
     }

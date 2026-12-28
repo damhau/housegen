@@ -258,8 +258,26 @@ room.
 - A version without `src/style.js`, drawn with a renderer that has no styles, or whose pieces name their own finish or
   colour can't switch: `GET …/versions/{n}/style` says why and lists those pieces, and the viewer offers a Furnish run
   instead.
+- **Clear the interior**, in the same menu, saves the version without its rooms, furniture and lamps, with no run
+  (`POST …/versions/{n}/clear-interior`, #118). Exterior changes made since the furnishing stay. It removes the interior's
+  modules and what `src/scene.js` takes from them, then loads the house once. A scene that builds the inside and the
+  outside together, or that no longer loads, is refused and nothing changes. The next Furnish starts from an empty house.
 - To test a renderer before it is the viewer's default, pass `kit=<snapshot>` to Furnish (`POST …/interior`, a form
   field) or to a listing shoot (`POST …/listing`, JSON). An unlisted name answers 422.
+
+### Moving a project
+
+The project page's **Export** menu offers two files:
+
+- **Scene (static site)**: the version on screen as a page any static server can show.
+- **Project archive** (`GET /api/v1/projects/{id}/archive`): the plans, photos, notes, settings, surroundings, every
+  version with its pictures and review, the conversation and the finished runs' figures. The runs' own pictures and
+  events, and the share link, stay behind.
+
+**Import a project archive**, on the home page (`POST /api/v1/projects/import`), makes a new project of it, here or on
+another server, in your organisation. Version numbers stay the same, and a run that was under way comes in as cancelled.
+The archive can be up to `IMPORT_MAX_MB` (1000 by default) and unpack to twice that. A scene is code that runs in the
+browser of whoever opens it, so import only archives from people you trust.
 
 ### Sign-in and organisations
 
@@ -408,6 +426,7 @@ returns the defaults a project without settings runs with.
 | `CRITIC_SCORE_THRESHOLD` | 80 | stop when reached with no major issue |
 | `CRITIC_FIRST_FIX` | `true` | a first build always gets one fix pass on the critic's findings (2+ rounds); the score near the threshold is noise, the findings are not |
 | `RENDER_QUALITY` | `high` | in-loop render quality (`render_views` without a quality); `medium` was the software-rendering compromise |
+| `IMPORT_MAX_MB` | `1000` | largest project archive the home page's import takes |
 | `PLAN_MAX_PAGES` | `40` | sheets per plan document rasterised and shown to the intake and the builder; a longer PDF is kept but cut, and the plans panel says "N of M sheets" (each sheet: ~1-2.5k tokens per builder call, its PNG bytes on every call) |
 | `PLAN_DPI` | `150` | rasterisation of the sheets (dimension strings on a 1:100 sheet stay legible; `inspect_image` zooms at 300 dpi) |
 | `BROWSER_CHANNEL` | `chrome` | `chrome`, `msedge`, or empty for Playwright's Chromium |

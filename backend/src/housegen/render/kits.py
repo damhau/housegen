@@ -173,8 +173,18 @@ def rewrite_page(html: str, name: str, settings: Settings | None = None) -> str:
     )
 
 
+SEED_FILE = "seed.txt"
+
+
+def house_seed(project_id: str) -> str:
+    """What a project's furniture is drawn from: its id, or for an imported project (#34) the one it
+    had where it was built."""
+    p = get_settings().projects_dir / project_id / SEED_FILE
+    return p.read_text(encoding="utf-8").strip() if p.exists() else project_id
+
+
 def seed_page(html: str, seed: str) -> str:
-    """The scene page with its catalogue seed set to `seed`, the project's id (#117).
+    """The scene page with its catalogue seed set to `seed` (`house_seed`, #117).
 
     The kit shuffles its furniture, decor and dressing decks by that seed, read from
     scenes/<project>/ in the page's path when the page sets none: a share link's page or an
@@ -201,7 +211,7 @@ def serve_page(page: Path, kit: str | None, project_id: str) -> HTMLResponse:
     names (its own import map without one)."""
     if not page.is_file():
         raise HTTPException(404, "no such scene")
-    html = seed_page(page.read_text(encoding="utf-8"), project_id)
+    html = seed_page(page.read_text(encoding="utf-8"), house_seed(project_id))
     if kit:
         try:
             kit_dir(kit)

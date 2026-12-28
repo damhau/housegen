@@ -10,7 +10,7 @@ from pathlib import Path
 from housegen.core.exceptions import RenderError
 from housegen.projects.storage import ProjectStorage
 from housegen.render import renderer
-from housegen.render.kits import kit_dir, seed_page
+from housegen.render.kits import house_seed, kit_dir, seed_page
 
 _ALREADY_PACKED = {".glb", ".glbx", ".jpg", ".jpeg", ".png", ".webp", ".hdr", ".ktx2", ".pdf"}
 
@@ -38,7 +38,7 @@ def write_scene_zip(st: ProjectStorage, version: int | None, kit: str, assets: l
     try:
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             html = (base / "index.html").read_text(encoding="utf-8").replace('"/kit/', '"./kit/')
-            z.writestr("index.html", seed_page(html, st.project_id))
+            z.writestr("index.html", seed_page(html, house_seed(st.project_id)))
             for p in (base / "src").rglob("*.js"):
                 z.write(p, f"src/{p.relative_to(base / 'src')}")
             for p in sorted(kit_dir(kit, st.settings).glob("*.js")):

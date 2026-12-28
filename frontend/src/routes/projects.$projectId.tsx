@@ -346,7 +346,23 @@ function ProjectPage() {
       : []),
     ...(p.current_version > 0
       ? [
-          { id: "export", icon: <Download />, label: "Export", href: `/api/v1/projects/${projectId}/export${selectedVersion !== null ? `?version=${selectedVersion}` : ""}` },
+          {
+            id: "export",
+            icon: <Download />,
+            label: "Export",
+            links: [
+              {
+                label: "Scene (static site)",
+                title: "This version as a page any web server can show",
+                href: `/api/v1/projects/${projectId}/export${selectedVersion !== null ? `?version=${selectedVersion}` : ""}`,
+              },
+              {
+                label: "Project archive",
+                title: "Plans, photos, every version and the conversation, to import here or on another server",
+                href: `/api/v1/projects/${projectId}/archive`,
+              },
+            ],
+          },
           {
             id: "share",
             icon: copied ? <Check /> : <Link2 />,

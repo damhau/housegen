@@ -1,6 +1,6 @@
 import { useState } from "react"
-import { Check, Loader2, Palette, Sofa } from "lucide-react"
-import { useRestyleVersion, useVersionStyle } from "@/api/endpoints/projects/projects"
+import { Check, Eraser, Loader2, Palette, Sofa } from "lucide-react"
+import { useClearInterior, useRestyleVersion, useVersionStyle } from "@/api/endpoints/projects/projects"
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu"
 import { HOUSE_STYLES, Swatches, styleLabel, type HouseStyle } from "@/lib/styles"
 import { errorMessage } from "@/lib/utils"
@@ -31,6 +31,7 @@ export function StylePicker({
 }) {
   const state = useVersionStyle(projectId, version, { query: { enabled: version > 0, staleTime: Infinity } })
   const restyle = useRestyleVersion()
+  const clear = useClearInterior()
   const [error, setError] = useState<string | null>(null)
   const s = state.data
   if (!s?.interior) return null
@@ -40,6 +41,18 @@ export function StylePicker({
     setError(null)
     try {
       await restyle.mutateAsync({ projectId, number: version, data: { style } })
+      close()
+      onRestyled()
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  async function clearInterior(close: () => void) {
+    if (!window.confirm(`Clear the interior of v${version}? Its rooms, furniture and lamps go; the outside stays. It is saved as a new version, so you can restore this one.`)) return
+    setError(null)
+    try {
+      await clear.mutateAsync({ projectId, number: version })
       close()
       onRestyled()
     } catch (e) {
@@ -117,6 +130,10 @@ export function StylePicker({
               </MenuItem>
             </>
           )}
+          <MenuItem disabled={busy || clear.isPending} onClick={() => void clearInterior(close)}>
+            {clear.isPending ? <Loader2 className="animate-spin" /> : <Eraser />}
+            {clear.isPending ? "Clearing the interior…" : "Clear the interior…"}
+          </MenuItem>
           {error && <p className="px-2 py-1.5 text-xs text-destructive">{error}</p>}
         </div>
       )}

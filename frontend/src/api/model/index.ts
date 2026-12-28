@@ -22,6 +22,7 @@ export * from './bodyChatTurn';
 export * from './bodyChatTurnApplyReviewOf';
 export * from './bodyChatTurnPoint';
 export * from './bodyCreateProject';
+export * from './bodyImportProject';
 export * from './bodyInterior';
 export * from './bodyInteriorKit';
 export * from './bodyInteriorStyle';

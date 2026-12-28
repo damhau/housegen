@@ -19,7 +19,8 @@ backend/   FastAPI + SQLite + Playwright (uv, Python 3.12). Domain-first: src/ho
   jobs/      in-process job runner + SSE fan-out (persisted events vs transient progress events)
   projects/  models, crud, router, storage (data/projects/<id>/{plans/<k>,photos,scene,versions,jobs}), migrations (one-off, at startup),
              access (who sees a project: its organisation, the tokens, #105), files (the /scenes mount behind it),
-             shared (a share link's own /shared/<token>/… paths, readable signed out)
+             shared (a share link's own /shared/<token>/… paths, readable signed out), archive (a whole project as a
+             zip and back, #34), clear_interior (a furnished scene's code without its interior, #118)
   listing/   listing photo sets (#91): shots.py (units from room names, listing order, captions), client.py (the
              photo service), pick.py (the picture editor: one vision call per room over its previews, #92),
              job.py (the `listing` job: beside scene jobs, never blocks them), router.py

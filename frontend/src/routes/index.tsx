@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { useListProjects } from "@/api/endpoints/projects/projects"
+import { ImportProject } from "@/components/ImportProject"
 import { NewProjectForm } from "@/components/NewProjectForm"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent } from "@/components/ui/card"
@@ -32,6 +33,7 @@ function HomePage() {
           Without photos it first asks you a few questions the drawings cannot answer.
         </p>
         <NewProjectForm />
+        <ImportProject />
       </section>
       <section>
         <h2 className="mb-3 text-sm font-medium uppercase tracking-wide text-muted-foreground">Projects</h2>
