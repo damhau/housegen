@@ -256,6 +256,11 @@
       "name": "2026-12-27-v50",
       "date": "2026-12-27",
       "note": "One quality, moving or at rest (kit/runtime.js). Frames of a moving camera are drawn at the canvas's size like the others (v47 to v49 drew them at 2.4 MP and stretched them; ?adapt=1 brings that back). The ambient occlusion, at half the width and height, has no grain in a single frame: its noise is a 5 x 5 tile, and the denoiser now averages exactly one tile, on the same plane. Outline pixels take the darker occlusion of their two surfaces. L4 at 2947 x 1747, Montelly version 33, turning in Salon and Ch.1: 10 to 20 ms a frame (v49 5 to 8 ms), the orbit outside 31 ms as in v49. Not pinned."
+    },
+    {
+      "name": "2026-12-28-v51",
+      "date": "2026-12-28",
+      "note": "A darker outdoors in the Final look (kit/runtime.js, #150): exposure 0.55 (v50 1.0), with a little more sky fill in the shade (0.35 for 0.30). The rooms no longer start from the outdoor exposure and keep the sky light they had: on Montelly version 33 the pictures of the living room, the main bedroom and the kitchen are v50's to one level of 255, and the living room's in the morning, in the evening and in winter too. The dollhouse keeps the rooms' exposure. Not the viewer's default: the owner decides. Not pinned."
     }
   ]
 }

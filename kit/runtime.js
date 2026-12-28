@@ -145,9 +145,10 @@ const PRESENTATION_LOOK = {
   // the sky map is bright (see setupPresentationSky): these scale it as light and as background.
   // As light it fills the shade: 0.4 put a shaded white wall level with quality=high, 0.3 a
   // little under it, which reads as depth once the sun is stronger
-  environmentIntensity: 0.3,
+  // (at the outdoor exposure of 0.55 the shade needs a little more of it: 0.35; the rooms keep 0.3, INDOOR.sky)
+  environmentIntensity: 0.35,
   backgroundIntensity: 0.34,
-  exposure: 1.0,
+  exposure: 0.55, // outdoors; the rooms have their own (INDOOR.exposure)
   meadow: 0.78, // the land beyond the plot: the lawn's colour times this, warmed (presentationGround)
   fogDensity: 0.0012,
   farHaze: 100000, // metres: the far landscape keeps a third of its colour at this distance (a Swiss summer day)
@@ -1955,11 +1956,12 @@ function aimLamps(room, at, scale = state.lampScale ?? 1) {
 // side of a door over which the light of the two rooms mixes (walking through, the light changes
 // with each step, not at the threshold); adapt: seconds the exposure takes to follow a jump (from
 // outdoors, to another storey): an eye, not a cut
-const INDOOR = { doorway: 0.4, blend: 0.7, adapt: 1.2, local: 0.33, probe: 1, lamps: 0.35, probeLamps: 1, wb: 0.5, aoThickness: 0.3, aoRadius: 0.35, aoBlend: 1.0, probeSize: 128, bounces: 3, exposure: 1, meter: 0.5,
+const INDOOR = { doorway: 0.4, blend: 0.7, adapt: 1.2, local: 0.33, probe: 1, lamps: 0.35, probeLamps: 1, wb: 0.5, aoThickness: 0.3, aoRadius: 0.35, aoBlend: 1.0, probeSize: 128, bounces: 3, exposure: 1, meter: 0.5, sky: 6 / 7,
   fill: { sky: "#fbfaf7", ground: "#e9e4dc", intensity: 0.45 } };
 // aoThickness: metres in front of a point within which something occludes it (the ambient
 // occlusion's thickness; 1 outdoors): at 1, a door leaf 0.6 m from the camera drew a large bright arc
 // over the room behind it (the WC of TestVillaGille's App. 1, seen from its doorway)
+// sky: the share of the outdoor sky fill that lights the rooms
 // probeLamps: the lamps' share in the room captures (their bounced light); wb: the share of a room's
 // colour cast its white balance takes out (#58; 0: none, 1: grey; 0.5 matched the reference tour's
 // neutral whites, median saturation 0.15 -> 0.08 on TestVillaGille, the brightness unchanged)
@@ -2314,7 +2316,8 @@ function inCapture(room, at, env, metering, fn) {
 /** The sky a capture's windows see: the outdoor environment (from indoors, the one the walk left outside). */
 function captureSky() {
   const { scene } = state;
-  return state.indoor && state.outdoor ? state.outdoor : { env: scene.environment, envIntensity: scene.environmentIntensity };
+  const { env, envIntensity } = state.indoor && state.outdoor ? state.outdoor : { env: scene.environment, envIntensity: scene.environmentIntensity };
+  return { env, envIntensity: envIntensity * INDOOR.sky };
 }
 
 /** A fog of the frame's kind that hazes nothing: a capture draws with the frame's programs (#148). */
@@ -2481,6 +2484,11 @@ function setSkyExposure(exposure) {
   state.context?.setHaze?.(display, PRESENTATION_LOOK.farHaze, exposure);
 }
 
+/** With the camera in no room: the outdoor exposure, but the rooms' own over an opened storey (the dollhouse). */
+function exposureOutside() {
+  return state.dollhouse ? INDOOR.exposure : state.outdoor?.exposure ?? PRESENTATION_LOOK.exposure;
+}
+
 /** The exposure to reach: at once in a headless render (one frame per view), gliding otherwise. */
 function setExposureTarget(exposure) {
   state.exposureTarget = exposure;
@@ -2552,7 +2560,7 @@ function enterIndoorLight(room, key) {
       scene.environmentIntensity = 1;
       state.indoor.luminance = state.probes.get(key)?.luminance;
     } else {
-      setExposureTarget(out.exposure * INDOOR.exposure);
+      setExposureTarget(INDOOR.exposure);
     }
     setOcclusion(INDOOR.aoRadius, INDOOR.aoThickness, INDOOR.aoBlend);
   } else {
@@ -2563,7 +2571,7 @@ function enterIndoorLight(room, key) {
       if (out.hemiSky) hemi.color.copy(out.hemiSky);
       if (out.hemiGround) hemi.groundColor.copy(out.hemiGround);
     }
-    setExposureTarget(out.exposure);
+    setExposureTarget(exposureOutside());
     state.balanceTarget?.copy(NEUTRAL);
     setEnvBox(null);
     setLampScale(1);
@@ -2612,7 +2620,7 @@ function settleStorey(y) {
 
 /** A room's exposure: its storey's, moved a share (INDOOR.local) of the way to what the room alone would meter. */
 function roomExposure(room) {
-  const base = state.outdoor.exposure * INDOOR.exposure;
+  const base = INDOOR.exposure;
   const own = state.probes.get(`${room.name}@${room.y}`)?.luminance;
   const storey = state.storeyLight.get(room.y);
   if (!own || !storey) return base;
@@ -4510,6 +4518,7 @@ function showDollhouse(index) {
     canvas.removeEventListener("pointerdown", press);
     canvas.removeEventListener("pointerup", release);
   } };
+  if (PRESENTATION) setExposureTarget(exposureOutside());
   state.renderer.shadowMap.needsUpdate = true; // the hidden storeys and roof no longer shade it
   state.needsRender = true;
   state.accumulate?.reset();
@@ -4551,6 +4560,7 @@ function endDollhouse() {
   d.label.remove();
   state.controls.maxPolarAngle = Math.PI / 2 - 0.02;
   state.dollhouse = null;
+  if (PRESENTATION && !state.indoor) setExposureTarget(exposureOutside());
   state.renderer.shadowMap.needsUpdate = true;
   state.needsRender = true;
   try { parent.postMessage({ type: "house:dollhouse", index: null }, "*"); } catch { /* noop */ }

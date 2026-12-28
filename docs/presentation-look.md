@@ -27,7 +27,8 @@ Everything below lives in `kit/runtime.js`; the scene code the builder writes is
   at a single height, with a hole under the first terrain mesh only: on a sloped plot with a
   second, wider context terrain it cut through the lower houses.)
 - MSAA on the post-processing target (the diagnostic path has none while the composer runs),
-  ambient occlusion at a lighter blend, a light vignette. ACES tone mapping at exposure 1.0.
+  ambient occlusion at a lighter blend, a light vignette. ACES tone mapping at exposure 1.0
+  (0.55 outdoors since renderer v51, see below).
 - The far plane moves from 500 m to 2000 m so the horizon exists.
 
 `look=ultra` replaces the render pass with an accumulation pass: every frame moves the sun to a
@@ -211,6 +212,20 @@ occlusion of its two surfaces: without that, curtains had a bright dashed line a
 | orbit outside | 30.7 | not measured | 31.3 |
 
 Not measured on the owner's RTX 3050.
+
+## A darker outdoors (2026-12-28, renderer v51, #150)
+
+The owner found the Final look too bright outside and preferred 0.55 out of `p_expo` 1, 0.75 and 0.55. On their
+screenshot the sunlit walls sat at 238 to 242 whatever their colour. At 0.55 the shaded north side read a little heavy,
+so the sky's fill goes from 0.30 to 0.35.
+
+The rooms do not change: their exposure no longer starts from the outdoor one (`INDOOR.exposure` alone), and their light
+captures take 6/7 of the outdoor fill (`INDOOR.sky`), the 0.30 they had. `p_expo` therefore moves only the outdoors now,
+`in_expo` only the rooms. The dollhouse shows rooms, so it takes the rooms' exposure.
+
+Montelly version 33, RTX 3050, 1440 x 900, v50 and v51: the rooms differ by at most 1 level of 255. Pixels at 235 or
+more go from 10.6 % to none (south-east) and from 6 % to none (the garden from above). The neighbours' renders read as
+cream again, so their colours stay. Low sun (8° to 19°) stays readable.
 
 ## Not done yet, in the order to try them
 
